@@ -109,3 +109,17 @@ vào repo. Đã đọc lại version đang chạy, tên/AP/IP giữ nguyên, sel
 USB nối, CAPT fresh, Cassette 1 có giấy, heartbeat HTTP 200 và cloud idle.
 Từ đây Máy 3 kiểm tra bản mới mỗi 60 giây khi rảnh, như Máy 1/2.
 Chưa gửi lệnh in thử trong lượt cập nhật này.
+
+## Máy 3 nạp lại COM — 04/11/2026
+
+Người dùng báo RGB tím và yêu cầu nạp lại. Xác nhận cổng
+`/dev/cu.usbserial-210`, MAC `10:51:DB:78:6A:34`, không có monitor chiếm cổng.
+Nạp public 2026110401 qua UART, giữ NVS; esptool xác minh hash thành công.
+Monitor mở một lần sau nạp có làm boot lại (uptime 3 giây), sau đó uptime
+3–30 giây tăng đều, STATION PASS, Wi-Fi connected, LAN 192.168.1.201.
+Đã đóng monitor. Không mở lại để tránh reset ngoài ý muốn.
+Mac không truy cập HTTP .201 trong lượt này; server nhận heartbeat mới,
+firmware.version=2026110401, downloading=false, printer idle, USB responsive,
+CAPT fresh, counter 0/0/0/0, Cassette 1 có giấy, transport failures=0.
+Không in thử. Chưa thu được trạng thái trước nạp nên không kết luận nguyên
+nhân tím cũ (cập nhật nhanh hay đối soát chớp đôi).

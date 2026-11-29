@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "channel": "experimental-airprint",
+  "version": 2026112901,
+  "board": "esp32-s3-n16r8",
+  "file": "airprint-2026112901.bin",
+  "bytes": 1429392,
+  "sha256": "f2020057c43a5df385947a5572b637e2033204641951abc37fc16d4a345ced2e",
+  "hardware_validated": false
+}
