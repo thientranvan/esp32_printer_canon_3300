@@ -20,7 +20,7 @@ harness = r'''
 #include <cstdio>
 #include <algorithm>
 using std::min;
-static unsigned decoded=0, started=0, submitted=0, completed=0, reservations=0, releases=0;
+static unsigned decoded=0, started=0, exiting=0, submitted=0, completed=0, reservations=0, releases=0;
 static bool rejectPaper=false,processing=true;
 static bool cloudTracking=false,cloudPreflight=false;static PrintRecovery::Checkpoint cloudRecovery;
 static uint8_t cloudBuffer[4096];
@@ -41,9 +41,11 @@ static void captSelectPaper(unsigned n){assert(n==1);}
 static bool cloudCheckpoint(){return !cancelled;}
 static void cloudPut16(uint8_t *p,unsigned n){p[0]=n;p[1]=n>>8;}
 static void cloudPut32(uint8_t *p,uint32_t n){cloudPut16(p,n);cloudPut16(p+2,n>>16);}
-static bool cloudCounters(unsigned *c){c[0]=decoded;c[1]=started;c[2]=completed;c[3]=completed;cloudPut16(cloudBuffer+12,processing&&decoded!=completed?0x80:0);return !failRead;}
+static bool cloudCounters(unsigned *c){c[0]=decoded;c[1]=started;c[2]=exiting;c[3]=completed;cloudPut16(cloudBuffer+12,processing&&decoded!=completed?0x80:0);return !failRead;}
 static bool cloudWait(unsigned index,unsigned target,unsigned,bool=false){
- if(index==1){assert(target<=submitted);started=target;return true;}
+ // Printing can start while raster memory remains occupied. Only page_out
+ // permits reusing either slot; fake completion remains independently behind.
+ if(index==2){assert(target<=submitted);exiting=target;return true;}
  if(index==0){assert(decoded==target);return true;}
  assert(index==3 && target<=submitted);completed=target;return true;
 }
@@ -52,12 +54,12 @@ static bool cloudCommand(unsigned op,const uint8_t *p=nullptr,size_t n=0,bool re
  memset(cloudBuffer,0,sizeof(cloudBuffer));cloudPut16(cloudBuffer+2,6);cloudBuffer[5]=1;
  if(op==0xA1A1){cloudPut16(cloudBuffer+2,8);cloudPut16(cloudBuffer+6,0x2A94);}
  if(op==0xA2A0){++reservations;cloudPut16(cloudBuffer+2,8);cloudPut16(cloudBuffer+6,7);}
- if(op==0xE0A5)decoded=started=submitted=completed=0;
+ if(op==0xE0A5)decoded=started=exiting=submitted=completed=0;
  if(op==0xE1A9){assert(n==8 && p[0]==2 && p[1]==1);if(rejectPaper)return false;}
- if(op==0xD0A9){assert(n==64 && !reply && decoded-completed<4 && decoded-started<2);flags.push_back(p[9]&6);}
+ if(op==0xD0A9){assert(n==64 && !reply && decoded-completed<4 && decoded-exiting<2);flags.push_back(p[9]&6);}
  if(op==0xC0A0)assert(n && !reply);
  if(op==0xC0A4)++decoded;
- if(op==0xE0A7){++submitted;assert(Prepared::u16(p)==submitted);}
+ if(op==0xE0A7){++submitted;started=submitted;assert(Prepared::u16(p)==submitted);}
  if(op==0xE0A9){assert(completed==submitted);++releases;}
  return true;
 }
@@ -77,7 +79,7 @@ int main(){
  // Long duplex job must overlap sheets while bounding unfinished work.
  j.plan={{0,4},{1,2},{0,4},{1,2},{0,4},{1,2},{0,4},{1,2}};
  decoded=started=submitted=completed=reservations=releases=0;
- assert(cloudPrint(j));assert(decoded==8&&completed==8&&started==6);
+ assert(cloudPrint(j));assert(decoded==8&&completed==8&&started==8&&exiting==6);
  j.plan={{1,4},{0,2},{2,0}};
  // Old session drains without any USB disconnect: wait, then submit once.
  decoded=4;started=3;completed=2;submitted=reservations=releases=0;flags.clear();catchUp=true;
