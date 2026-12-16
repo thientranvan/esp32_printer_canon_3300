@@ -70,12 +70,13 @@ sub cloud_config {
     return $c;
 }
 sub cloud_request {
-    my ($c,$method,$path,$body,$hash,$title)=@_;
+    my ($c,$method,$path,$body,$hash,$title,$quick)=@_;
     require File::Temp;require JSON::PP;
     my ($cfg,$name)=File::Temp::tempfile('esp-cloud-XXXX',TMPDIR=>1,UNLINK=>1);chmod(0600,$name);
     print $cfg qq(url = "https://quanly.lophocbinhminh.com/api/print/v1/client/stations/$stationId/$path"\n);
     print $cfg qq(header = "Authorization: Bearer $c->{token}"\nrequest = "$method"\n);
     print $cfg "silent\nshow-error\nfail\nproto = \"=https\"\nconnect-timeout = 5\nmax-time = 120\nmax-filesize = 65536\nretry = 2\nretry-delay = 2\nretry-max-time = 180\n";
+    print $cfg "connect-timeout = 3\nmax-time = 8\nretry = 0\n" if $quick;
     if(defined $body){
       require MIME::Base64;
       print $cfg qq(header = "Content-Type: application/vnd.esp32.espjob"\nheader = "X-Content-SHA256: $hash"\n);
@@ -112,12 +113,26 @@ sub cloud_identity {
 }
 sub cloud_was_selected {
     my ($pages,$copies,$duplex,$collate)=@_;
+    finish_completed_cloud() if -e "$cache/cloud-job.json";
     return 1 if -e "$cache/cloud-job.json";
     return 0 unless -e "$cache/cloud-completed.json";
     require JSON::PP;open(my $f,'<',"$cache/cloud-completed.json") or fail('Cannot read completed cloud receipt');
     my $r=eval {JSON::PP::decode_json(do{local $/;<$f>})};close($f);fail('Invalid completed cloud receipt') unless $r;
     return 0 unless ($r->{spool_id}//'') eq $ARGV[0];
     my ($id)=cloud_identity($pages,$copies,$duplex,$collate);return ($r->{id}//'') eq $id;
+}
+sub finish_completed_cloud {
+    my $receipt="$cache/cloud-job.json";return 0 unless -f $receipt && -s $receipt<=4096;
+    require JSON::PP;my $done=eval {
+        open(my $f,'<',$receipt) or die 'receipt';my $r=JSON::PP::decode_json(do{local $/;<$f>});close($f);
+        die 'identity' unless ref($r) eq 'HASH' && ($r->{id}//'')=~/\Aclient-[0-9a-f]{48}\z/ && ($r->{sha256}//'')=~/\A[0-9a-f]{64}\z/;
+        my $c=cloud_config();die 'config' unless $c;
+        my $v=cloud_request($c,'GET',"jobs/$r->{id}",undef,undef,undef,1);
+        die 'mismatch' unless ($v->{schema}//0)==1 && ($v->{station_id}//'') eq $stationId && ($v->{client_job_id}//'') eq $r->{id} && ($v->{sha256}//'') eq $r->{sha256};
+        die 'unfinished' unless ($v->{state}//'') eq 'completed';
+        rename($receipt,"$cache/cloud-completed.json") or die 'archive';1;
+    };
+    return $done?1:0; # Unknown/failed/404/auth errors retain the upload receipt.
 }
 sub cloud_print {
     my ($c,$pages,$copies,$duplex,$collate,$raw)=@_;
@@ -356,12 +371,14 @@ sub retire_pending {
     return 1;
 }
 sub recover_stopped_queue {
-    my ($s,$queue)=@_;return unless -f $pending;
+    my ($s,$queue,$local)=@_;return unless -f $pending || -f "$cache/cloud-job.json";
     local $ENV{LC_ALL}='C';
     open(my $p,'-|','/usr/bin/lpstat','-p',$queue,'-l') or return;
     my $text=do{local $/;<$p>}//'';my $ok=close($p);
-    return unless $ok && $text=~/\bdisabled\b/ && $text=~/Previous result uncertain; inspect pending\.txt/;
-    return unless retire_pending($s);
+    return unless $ok && $text=~/\bdisabled\b/;
+    my $cleaned=$text=~/Previous result uncertain; inspect pending\.txt/ ? ($local && retire_pending($s)) :
+        $text=~/Unresolved different cloud job; inspect cloud-job\.json/ ? finish_completed_cloud() : 0;
+    return unless $cleaned;
     # Resume only our uncertainty stop after cleanup, never an operator pause.
     system('/usr/sbin/cupsenable',$queue)==0 or warn "Cannot resume cleaned local queue\n";
 }
@@ -498,7 +515,7 @@ sub monitor {
       }
       # Read-only monitor: CUPS-Add-Modify-Printer can stop/restart active backends.
       # The submitting backend owns CUPS STATE/ATTR updates; the status app reads this cache.
-      recover_stopped_queue($state,$queue) if $local;
+      recover_stopped_queue($state,$queue,$local?1:0);
       last if $once;sleep 3;
     }
 }

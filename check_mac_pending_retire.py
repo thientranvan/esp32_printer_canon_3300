@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as folder:
                             ('disabled - Previous result uncertain; inspect pending.txt',True)]:
         for p in root.glob('pending-retired-*.json'):p.unlink()
         calls.unlink(missing_ok=True);state.write_text(reason)
-        script.write_text(fake+setup+f"\nreset_marker();recover_stopped_queue($s,'{queue}');\n")
+        script.write_text(fake+setup+f"\nreset_marker();recover_stopped_queue($s,'{queue}',1);\n")
         subprocess.run(['/usr/bin/perl',str(script),folder],check=True)
         assert calls.exists()==expected
         assert (root/'pending.txt').exists()!=expected
