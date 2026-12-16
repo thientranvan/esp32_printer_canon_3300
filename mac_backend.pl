@@ -290,12 +290,17 @@ sub plan_pages {
     }
     return @plan;
 }
+sub printer_snapshot {
+    require JSON::PP;
+    open(my $curl,'-|','/usr/bin/curl','--fail','--silent','--noproxy','*','--connect-timeout','1','--max-time','2','--max-filesize','16384',"http://$stationHost/printer/status") or return;
+    local $/;my $body=<$curl>;my $ok=close($curl);
+    my $s=$ok?eval{JSON::PP->new->max_size(16384)->max_depth(16)->decode($body)}:undef;
+    return ref($s) eq 'HASH' && ($s->{schema}//0)==1 ? $s : undef;
+}
 sub control_snapshot {
-    my ($job)=@_;require JSON::PP;
+    my ($job)=@_;
     for my $attempt(1..3){
-        if(open(my $curl,'-|','/usr/bin/curl','--fail','--silent','--noproxy','*','--connect-timeout','1','--max-time','2','--max-filesize','16384',"http://$stationHost/printer/status")){
-            local $/;my $body=<$curl>;my $ok=close($curl);
-            my $s=$ok?eval{JSON::PP::decode_json($body)}:undef;
+        {my $s=printer_snapshot();
             if($s){fail('ESP job changed; retained checkpoint, no blind replay') unless ($s->{job_control}{id}//'') eq $job;return $s;}
         }
         select(undef,undef,undef,0.2) if $attempt<3;
@@ -326,6 +331,39 @@ sub pending_matches {
     my ($id)=@_;require JSON::PP;return 0 unless -f $pending && -s $pending<=1024;
     open(my $f,'<',$pending) or return 0;my $raw=do{local $/;<$f>};close($f);
     my $r=eval{JSON::PP::decode_json($raw)};return ref($r) eq 'HASH'&&($r->{id}//'') eq $id;
+}
+sub retire_pending {
+    my ($s)=@_;require JSON::PP;
+    return 0 unless -f $pending && -s $pending<=1024 && ref($s) eq 'HASH' && ($s->{schema}//0)==1;
+    my $j=$s->{job_control};my $c=$s->{capt};
+    return 0 unless ref($j) eq 'HASH' && ref($c) eq 'HASH' && $s->{connected} && $s->{responsive} && $c->{fresh} && !$j->{active};
+    return 0 if grep {$c->{$_}} qw(service_error paper_jam cover_open paper_required);
+    my @n=map {$c->{$_}} qw(decoded started exiting completed);
+    return 0 if grep {!defined($_)||$_!~/\A[0-9]+\z/||$_!=$n[0]} @n;
+    return 0 unless ($c->{frame_hex}//'')=~/\Aa8a03c00[0-9a-f]{112}\z/i;
+    my $raw=pack('H*',$c->{frame_hex});return 0 if unpack('x12v',$raw)&0x84;
+    open(my $f,'<',$pending) or return 0;my $r=eval{JSON::PP::decode_json(do{local $/;<$f>})};close($f);
+    return 0 unless ref($r) eq 'HASH' && ($r->{id}//'')=~/\Amac-[0-9a-f]{56}\z/;
+    my $same=($j->{id}//'') eq $r->{id};
+    my $ended=$same && (($j->{state}//'') eq 'completed' || (($j->{state}//'') eq 'cancelled' && ($j->{printer_cancel}//'') eq 'cleared'));
+    # ponytail: retire only a clean terminal/empty ESP snapshot; active, foreign
+    # and unresolved jobs retain their receipt. Never replay the retired file.
+    return 0 unless $ended || (!(length($j->{id}//'')) && !$n[0]);
+    my $archive="$cache/pending-retired-".time."-$$.json";
+    return 0 if -e $archive;
+    rename($pending,$archive) or return 0;
+    print STDERR "INFO: Archived previous LAN receipt after verified printer cleanup; no old pages resent.\n";
+    return 1;
+}
+sub recover_stopped_queue {
+    my ($s,$queue)=@_;return unless -f $pending;
+    local $ENV{LC_ALL}='C';
+    open(my $p,'-|','/usr/bin/lpstat','-p',$queue,'-l') or return;
+    my $text=do{local $/;<$p>}//'';my $ok=close($p);
+    return unless $ok && $text=~/\bdisabled\b/ && $text=~/Previous result uncertain; inspect pending\.txt/;
+    return unless retire_pending($s);
+    # Resume only our uncertainty stop after cleanup, never an operator pause.
+    system('/usr/sbin/cupsenable',$queue)==0 or warn "Cannot resume cleaned local queue\n";
 }
 sub print_pages_attempt {
     my ($job,@pages) = @_;$activeJob=$job;
@@ -438,13 +476,14 @@ sub monitor {
     require JSON::PP;require File::Temp;
     my ($file,$path)=File::Temp::tempfile('esp-status-XXXX',TMPDIR=>1,UNLINK=>1);close($file);
     while(1){
-      my $state;
+      my ($state,$local);
       eval {
         lan_profile($host);
         open(my $curl,'-|','/usr/bin/curl','--fail','--silent','--noproxy','*','--connect-timeout','2','--max-time','3',"http://$host/printer/status") or die 'curl';
         my $json='';while(length($json)<=65536){my $n=read($curl,my $part,4096);last unless $n;$json.=$part;}close($curl);
         $state=JSON::PP->new->max_size(65536)->max_depth(16)->decode($json);
         die 'schema' unless ref($state) eq 'HASH' && ($state->{schema}//0)==1;
+        $local=1;
       };
       if($@ && $stationId){
         eval {my $c=cloud_config();$state=cloud_request($c,'GET','status') if $c;
@@ -459,6 +498,7 @@ sub monitor {
       }
       # Read-only monitor: CUPS-Add-Modify-Printer can stop/restart active backends.
       # The submitting backend owns CUPS STATE/ATTR updates; the status app reads this cache.
+      recover_stopped_queue($state,$queue) if $local;
       last if $once;sleep 3;
     }
 }
@@ -517,7 +557,10 @@ sub main {
     sysopen(my $lock, "$cache/lock", O_WRONLY | O_CREAT, 0600) or fail('Cannot open local lock');
     flock($lock, LOCK_EX) or fail('Cannot lock local printer');
     my @plan = plan_pages(\@pages, $ARGV[3], $duplex, $collate);
-    fail('Previous result uncertain; inspect pending.txt') if -e $pending && (!$recoverySupported || !pending_matches(job_identity(@plan)));
+    if(-e $pending && (!$recoverySupported || !pending_matches(job_identity(@plan)))){
+        retire_pending(printer_snapshot()) if $lanIdentity;
+        fail('Previous result uncertain; inspect pending.txt') if -e $pending;
+    }
     my $cloud;
     my $cloudDuplex=$duplex?($ARGV[4]=~/(?:BindEdge=Top|Duplex=DuplexTumble|sides=two-sided-short-edge)/i?3:2):1;
     if(cloud_was_selected(\@pages,$ARGV[3],$cloudDuplex,$collate)){
