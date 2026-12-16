@@ -52,3 +52,12 @@ dẫn pending ngay khi chọn station; bổ sung kiểm thử qua entry point mo
 với hai thư mục station, xác nhận chỉ marker Máy 2 được archive/queue resume.
 Kiểm thử đạt. Lần đầu chưa khôi phục queue live; cần áp dụng lại bản sửa nhỏ
 qua cùng script quản trị. Không sửa hay cắt lệnh Máy 1 đang chạy.
+
+## Xác minh cài lại thành công
+
+Sau khi người dùng chạy lại script quản trị: hash backend installed trùng
+repo `30454bacee75f68a70f1dd87143402bd5b38073cb2e351238c57d9a0a75fdcf6`.
+CUPS Máy 2 idle/enabled từ 15:11:49 ngày 16/12, không còn thông báo
+Previous result uncertain và không còn job chờ Máy 2. ESP job ID rỗng,
+USB responsive/CAPT fresh, counters 0/0/0/0, không lỗi giấy/nắp/service.
+Không gửi trang thử trong lượt này. Job 421 của Máy 1 vẫn giữ nguyên.
