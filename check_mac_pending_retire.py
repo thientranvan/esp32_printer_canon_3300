@@ -1,6 +1,6 @@
 """Exercise receipt retirement and queue recovery; files and fake CUPS commands only."""
 from pathlib import Path
-import subprocess, tempfile
+import subprocess, tempfile, json, sys
 
 source = Path('mac_backend.pl').read_text().split('sub main {', 1)[0]
 test = r'''
@@ -56,3 +56,21 @@ with tempfile.TemporaryDirectory() as folder:
         assert (root/'pending.txt').exists()!=expected
         if expected:assert calls.read_text().strip()==queue
     print('PASS: resumes only backend uncertainty stop after verified cleanup; preserves idle/operator-paused queues')
+    # Exercise the actual monitor entry point, not a manually assigned $pending.
+    cache=root/'cache';own=cache/'esp32-1051db78a8fc';other=cache/'esp32-98c377a136b0'
+    own.mkdir(parents=True);other.mkdir()
+    marker=json.dumps({'schema':1,'id':'mac-'+'a'*56})
+    (own/'pending.txt').write_text(marker);(other/'pending.txt').write_text(marker)
+    fixture=root/'status.json';fixture.write_text(json.dumps({'schema':1,'connected':True,'responsive':True,
+        'job_control':{'id':'','active':False},'capt':{'fresh':True,'decoded':0,'started':0,'exiting':0,'completed':0,'frame_hex':'a8a03c00'+'00'*56}}))
+    curl=root/'curl'
+    curl.write_text('#!'+sys.executable+'\nimport sys,json\nfrom pathlib import Path\n'+
+        'print(json.dumps({"schema":1,"model":"LBP3300","id":"esp32-1051db78a8fc"}) if sys.argv[-1].endswith("/setup/profile.json") else Path('+repr(str(fixture))+').read_text())\n')
+    curl.chmod(0o700);calls.unlink(missing_ok=True)
+    program=fake.replace('/usr/bin/curl',str(curl)).replace("'/Library/Application Support/ESP32Printer'",repr(str(cache))).replace('/Library/Printers/ESP32Printer',str(root))
+    script.write_text(program+f"\nmonitor('127.0.0.1','{queue}',1);\n")
+    subprocess.run(['/usr/bin/perl',str(script)],check=True)
+    assert not (own/'pending.txt').exists() and list(own.glob('pending-retired-*.json'))
+    assert (other/'pending.txt').read_text()==marker
+    assert calls.read_text().strip()==queue
+    print('PASS: actual monitor retires station-specific receipt, resumes its queue, preserves other stations')

@@ -469,7 +469,7 @@ sub lan_profile {
 # Native CUPS monitor: no USB ownership, no print submission, no queue resume.
 sub monitor {
     my ($host,$queue,$once)=@_;
-    if($queue =~ /\AESP32_esp32([0-9a-f]{12})\z/){$stationId="esp32-$1";$cache.="/$stationId";}
+    if($queue =~ /\AESP32_esp32([0-9a-f]{12})\z/){$stationId="esp32-$1";$cache.="/$stationId";$pending="$cache/pending.txt";}
 
     fail('Invalid monitor address/queue') unless $host =~ /\A(?:[0-9]{1,3}\.){3}[0-9]{1,3}\z/ &&
       !grep({$_>255} split /\./,$host) && $queue =~ /\A(?:ESP32_esp32[0-9a-f]{12}|Canon_LBP3300_ESP32)\z/;
