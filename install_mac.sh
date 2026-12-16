@@ -57,8 +57,8 @@ uri="esp32capt://$host:9100/$id"
 printf 'Station: %s / %s / %s\n' "$name" "$id" "$host"
 driver_filter=/Library/Printers/Canon/CUPSCAPT2/Bins/capdftopdl
 driver_ppd=/Library/Printers/PPDs/Contents/Resources/CNMC2LBP3300AUK.ppd.gz
-backend_sha=30454bacee75f68a70f1dd87143402bd5b38073cb2e351238c57d9a0a75fdcf6
-backend_url=https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/fdbb6d88ef3bd0f81cbc45ff2e60277311c3d7c3/mac_backend.pl
+backend_sha=385f8bfe78ff90ec87e376365271e20dded3b83a7dd83fc58dcd8299d2789f6c
+backend_url=https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/01f74ae3c459d31562801f60d4b9a9550ba77b67/mac_backend.pl
 jobs=$(/usr/bin/lpstat -W not-completed -o 2>/dev/null | /usr/bin/grep -E '^(ESP32_esp32|Canon_LBP3300_ESP32)-' || true)
 if [ -n "$jobs" ] || [ -e "$cache_dir/pending.txt" ] || [ -e "$cache_dir/cloud-job.json" ] || [ -e "$legacy_cache_dir/pending.txt" ] || [ -e "$legacy_cache_dir/cloud-job.json" ]; then
   echo 'Resolve existing/uncertain print jobs before installing; no jobs were deleted.' >&2
