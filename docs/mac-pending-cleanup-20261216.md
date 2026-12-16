@@ -43,3 +43,12 @@ Cài lên Mac cần quyền quản trị một lần vì backend và receipt thu
 Không sửa quyền thư mục hoặc đưa mật khẩu ESP vào backend. Không cần đổi
 firmware ESP cho bản sửa marker này. Chưa ghi nhận cài live đến khi chạy
 installer quản trị và đọc lại queue/receipt.
+
+## Kiểm tra sau lần cài đầu
+
+Hash installed đã đúng nhưng queue vẫn disabled. Phát hiện monitor đổi cache
+station nhưng chưa đổi biến pending nên tìm nhầm thư mục chung. Đã sửa đường
+dẫn pending ngay khi chọn station; bổ sung kiểm thử qua entry point monitor
+với hai thư mục station, xác nhận chỉ marker Máy 2 được archive/queue resume.
+Kiểm thử đạt. Lần đầu chưa khôi phục queue live; cần áp dụng lại bản sửa nhỏ
+qua cùng script quản trị. Không sửa hay cắt lệnh Máy 1 đang chạy.
