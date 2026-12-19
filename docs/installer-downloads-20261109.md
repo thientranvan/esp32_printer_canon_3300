@@ -32,19 +32,19 @@ Bộ cài dùng station ID cố định, ba queue theo ID, cài lại không t�
 
 ## Kiểm thử và giới hạn nghiệm thu
 
-- Windows EXE đã build, kiểm tra PE/UAC/resource/checksum và self-test Mono đạt. Bridge/converter/idempotency/không gửi nhầm LAN có kiểm thử tự động. **Chưa chạy bộ cài mới trên Windows 10/11 thật.**
+- Windows EXE đã build, kiểm tra PE/UAC/resource/checksum và self-test Mono đạt. Bridge/converter/idempotency/không gửi nhầm LAN có kiểm thử tự động. Cập nhật 19/12: bộ cài đã chạy thành công trên Windows thật cho đủ ba trạm; EXE self-test và kiểm thử status native đạt. Lệnh gốc ba mặt được ESP xác nhận completed 3/3, chưa có xác nhận giấy thật trong lượt này. Xem [chi tiết sửa và nghiệm thu](https://github.com/thientranvan/esp32_printer_canon_3300/blob/main/docs/windows-install-repair-20261219.md).
 - Mac này: một lần cài/cập nhật đủ ba queue; API remote cấp client, đăng ký lại giữ đúng credential cả ba. Đã gửi qua server, ESP Máy 2/3 báo completed 1/1 mặt; cần phân biệt counter với người dùng xác nhận giấy. Máy 3 đã được người dùng xác nhận in qua server ở lượt trước. Nhánh tải Canon mới không chạy vì Mac đã có driver.
 - Ubuntu: kiểm tra manifest, backend, converter/options/parser và dispatch đạt. **Chưa cài/in bản này trên Ubuntu thật.**
 - Máy 1 có vấn đề CAPT riêng; không quy thành lỗi bộ cài hoặc coi là đã nghiệm thu in thành công Máy 1.
 
 Trang ESP đã đổi nội dung/lệnh tải theo luồng ba máy trong firmware **2026110902**, có kèm sửa CAPT từ 2026110901. Bo chỉ hiện giao diện mới sau khi thực sự nhận OTA; không đồng nhất source đã sửa với bo đã nạp.
 
-## SHA-256 snapshot bộ cài hiện tại
+## SHA-256 snapshot bộ cài hiện tại — 19/12/2026
 
-- `installers/ESP32PrinterSetup.exe`: `df45e3f6012839b96c6f60c57e53149a16fa88b63c9be0f7ebda5f779ea68574`
-- `install_mac.sh`: `0885c8b345be48ecb5c782bd2234d4c8951483395055f02e36b14f7574f7cc2c`
-- `install_ubuntu.py`: `92b4fd183147cac78b33ab70113b791ea5a95f2e93aae828c56e091cce78db6c`
-- `installers/esp32-printer-setup-v3.ps1`: `dbd7e377d05caa4d617d41ba52f456559b1faa3b414f60818598f7e80f5200fa`
+- `installers/ESP32PrinterSetup.exe`: `fce34f283273254f5ebbfab322bf89e1e290a80af97d050c06d8d832e7911916`
+- `install_mac.sh`: `57b27f1e3f9e3e348dd0b4cf6cc5917b29d3b331dfc5d4bdb08ed25f28193b10`
+- `install_ubuntu.py`: `c004af0d94ac3ffdea832ac23bed8098221982ecda5c30753f085a3196c725d4`
+- `installers/esp32-printer-setup-v3.ps1`: `06dd1d02ebd136b08eab979a56b969206c82016631686e38ed6e4b5c31cc0d5d`
 
 Các docs liên quan: [remote install contract](https://github.com/thientranvan/esp32_printer_canon_3300/blob/main/docs/all-stations-remote-install-20261109.md), [Mac acceptance](https://github.com/thientranvan/esp32_printer_canon_3300/blob/main/docs/all-stations-mac-acceptance-20261109.md). Source bộ cài đã lên Git trước thay đổi trang ESP; cập nhật này không yêu cầu người dùng cài lại chỉ để đổi văn bản download.
 

@@ -2,7 +2,9 @@
 
 Người dùng báo Windows không in được và ba cửa sổ trạng thái tự bật khi mở
 máy; yêu cầu Windows/Mac/Ubuntu chỉ mở khi cần in. Lỗi in Windows chưa được
-nghiệm thu vì chưa kết nối được máy Windows 192.168.1.205.
+nghiệm thu ở lần kiểm tra ban đầu. Sau đó đã kết nối SSH Windows
+192.168.1.205 và sửa/cài lại cả ba trạm; xem
+[kết quả sửa trực tiếp](https://github.com/thientranvan/esp32_printer_canon_3300/blob/main/docs/windows-install-repair-20261219.md).
 
 ## Windows
 
@@ -17,7 +19,9 @@ khi cửa sổ đã mở. Mục Thoát gọi ExitThread để kết thúc đư�
 chưa từng hiện. Source PS1 độc lập và bản nhúng trong setup PS1 đồng bộ;
 EXE đã build lại và kiểm tra bytes resource/SHA-256.
 
-Chưa thử giao diện Windows thật hoặc reboot Windows trong lượt này.
+Đã cập nhật cả ba status script trên Windows thật, xác minh process trong
+phiên desktop có MainWindowHandle=0 lúc rảnh và kiểm thử script đạt.
+Chưa reboot Windows hoặc nghiệm thu trực quan GUI/UAC trong lượt này.
 Không đổi firmware/USB/driver render để xử lý popup.
 
 ## Mac
@@ -49,6 +53,12 @@ minh nguyên nhân lỗi in; portable SSH không cần Windows Update.
 TCP 3389/22222 từ Mac tới .205 chưa phản hồi. Đã hướng dẫn mở giao diện
 Remote Desktop bằng ms-settings:remotedesktop; chưa bật dịch vụ hay đổi
 chính sách Windows từ Mac, chưa mở firewall ra toàn mạng/Internet.
+
+Phần trên là chẩn đoán ban đầu. Sau đó người dùng cài portable SSH hỗ trợ
+thành công trên TCP 22222, chỉ cho phép Mac `.25`; đã đối chiếu/pin host
+key trước khi kết nối. Sửa trực tiếp qua SSH, không dùng Remote Desktop
+hoặc Windows Update. Các lệnh trước phụ thuộc task chưa tồn tại được thay
+bằng bootstrap có thể tạo mới hỗ trợ.
 
 Kiểm tra đạt: native LaunchAgent plist không tự chạy form, shared watcher
 self-check, Mac JS syntax/status, Windows EXE/manifest/resource/hash,

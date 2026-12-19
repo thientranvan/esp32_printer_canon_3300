@@ -65,7 +65,15 @@ Host C# strict compile và mô phỏng parser/options/duplex/copies/recovery,
 cloud lost-response, archive capture rỗng (giữ file nonempty và mọi receipt/
 progress); packaging PS1/EXE resource, PE x64/UAC/hash đạt. Bộ cài PS1 mới
 được chạy trực tiếp trên Windows thật cho cả ba trạm. EXE đã rebuild để
-nhúng đúng PS1 mới; kiểm tra GUI/UAC bằng người dùng vẫn là bước riêng.
+nhúng đúng PS1 mới. Tải lại bản phát hành từ commit `c2baf00`, đối chiếu
+SHA-256, chạy `check_windows_status.ps1` và `ESP32PrinterSetup.exe --self-test`
+trên Windows thật đều đạt; các self-test không đổi driver/hàng đợi.
+Kiểm tra GUI/UAC bằng người dùng vẫn là bước riêng.
+
+Bản EXE: [ESP32PrinterSetup.exe](https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/main/installers/ESP32PrinterSetup.exe).
+SHA-256: `fce34f283273254f5ebbfab322bf89e1e290a80af97d050c06d8d832e7911916`.
+Các máy Windows khác cần chạy lại bộ cài để nhận bridge và status script mới;
+Windows `.205` đã cập nhật đủ ba trạm, không cần người dùng cài lại.
 
 Không OTA ESP trong lượt sửa này. Mac/Ubuntu không cần cài lại cho các sửa
 C# trên Windows; thay đổi login popup Mac đã ghi riêng trong
