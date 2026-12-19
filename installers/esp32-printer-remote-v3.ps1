@@ -1,9 +1,20 @@
-param([string]$Token, [string]$StationIP, [string]$SupportIP, [string]$SupportPublicKey, [switch]$NoReport)
+param([string]$Token, [string]$StationIP, [string]$SupportIP, [string]$SupportPublicKey, [switch]$NoReport, [switch]$Disable)
 # Run once in an elevated Windows PowerShell. Dedicated LAN-only support endpoint.
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)
 if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Open PowerShell as administrator.' }
+$root = Join-Path $env:ProgramData 'ESP32PrinterSupport'
+$taskName = 'ESP32PrinterSupport'
+if ($Disable) {
+  $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+  if ($task) { if ($task.State -eq 'Running') { Stop-ScheduledTask -TaskName $taskName }; Disable-ScheduledTask -TaskName $taskName | Out-Null }
+  Get-NetFirewallRule -Name $taskName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  Get-CimInstance Win32_Process -Filter "Name='sshd.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root + '\',[StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+  Write-Host 'Support stopped. Printer installation and normal SSH service are unchanged.'
+  return
+}
+if (!$StationIP -and !$Token) { $NoReport = $true }
 if (!$NoReport) {
   if (!$StationIP) { $StationIP=Read-Host 'ESP IPv4 address' }
   $address=$null
@@ -14,13 +25,26 @@ if (!$NoReport) {
 Write-Host 'ESP32 remote support v3 - portable SSH, no Windows Update'
 $login = $identity.Name.ToLowerInvariant()
 if ($env:USERDOMAIN -eq $env:COMPUTERNAME) { $login = $env:USERNAME.ToLowerInvariant() }
-$root = Join-Path $env:ProgramData 'ESP32PrinterSupport'
-$taskName = 'ESP32PrinterSupport'
+$saved = Join-Path $root 'support-settings.json'
+$previous = $null
+if (Test-Path -LiteralPath $saved) { try { $previous = Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json } catch { Write-Warning 'Saved settings unreadable; enter support details again.' } }
+# Import older installations without changing their host identity.
+if (!$previous -and (Test-Path -LiteralPath (Join-Path $root 'authorized_keys'))) {
+  $oldKey = Get-Content -LiteralPath (Join-Path $root 'authorized_keys') -Raw
+  if ($oldKey -match '^from="([0-9.]+)"[^\r\n]* (ssh-ed25519 [A-Za-z0-9+/=]+)') { $previous = [pscustomobject]@{ip=$Matches[1];key=$Matches[2]} }
+}
+if (!$SupportIP -and $previous.ip) { $SupportIP = $previous.ip }
+if (!$SupportPublicKey -and $previous.key) { $SupportPublicKey = $previous.key }
 $macIP = if ($SupportIP) {$SupportIP} else {Read-Host 'Support computer IPv4 address'}
+$macIP = $macIP.Trim()
 $parsedIP = $null
-if (![Net.IPAddress]::TryParse($macIP, [ref]$parsedIP) -or $parsedIP.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { throw 'Invalid IPv4 address.' }
+if ($macIP -notmatch '^([0-9]{1,3}\.){3}[0-9]{1,3}$' -or ![Net.IPAddress]::TryParse($macIP, [ref]$parsedIP) -or $parsedIP.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or $parsedIP.GetAddressBytes()[0] -in 0,127 -or $parsedIP.GetAddressBytes()[0] -ge 224 -or $macIP -eq '255.255.255.255') { throw 'Invalid support IPv4 address.' }
+$macIP = $parsedIP.ToString()
 $publicKey = if ($SupportPublicKey) {$SupportPublicKey} else {Read-Host 'Support computer SSH public key (ssh-ed25519)'}
-if ($publicKey -notmatch '^ssh-ed25519 [A-Za-z0-9+/]{68}={0,2}( .*)?$') { throw 'Invalid Ed25519 public key.' }
+$publicKey = $publicKey.Trim()
+if ($publicKey -match '[\r\n]' -or $publicKey -notmatch '^ssh-ed25519 [A-Za-z0-9+/]{68}={0,2}( [^\r\n]*)?$') { throw 'Invalid Ed25519 public key.' }
+try { $keyBytes = [Convert]::FromBase64String(($publicKey -split ' ')[1]) } catch { throw 'Invalid Ed25519 public key.' }
+if ($keyBytes.Length -ne 51 -or [BitConverter]::ToString($keyBytes,0,19) -ne '00-00-00-0B-73-73-68-2D-65-64-32-35-35-31-39-00-00-00-20') { throw 'Invalid Ed25519 public key.' }
 $port = 22222
 if (![Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Run 64-bit Windows PowerShell on an x64 Windows PC.' }
 New-Item -ItemType Directory -Force -Path $root | Out-Null
@@ -33,24 +57,44 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 if (!(Test-Path $archive) -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne $expectedHash) {
   Write-Host 'Downloading Microsoft OpenSSH portable (6 MB). Windows Update is not used.'
-  Invoke-WebRequest -UseBasicParsing -Uri $download -OutFile $archive -TimeoutSec 120
+  Invoke-WebRequest -UseBasicParsing -Uri $download -OutFile ($archive + '.partial') -TimeoutSec 120
+  if ((Get-FileHash ($archive + '.partial') -Algorithm SHA256).Hash -ne $expectedHash) { throw 'Download SHA256 mismatch. Nothing will be executed.' }
+  Move-Item -LiteralPath ($archive + '.partial') -Destination $archive -Force
 }
 if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expectedHash) { throw 'Download SHA256 mismatch. Nothing will be executed.' }
-$existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-if ($existingTask) { Stop-ScheduledTask -TaskName $taskName }
-Write-Host 'Download verified. Extracting and configuring LAN support.'
-Expand-Archive -LiteralPath $archive -DestinationPath $root -Force
-$bin = Join-Path $root 'OpenSSH-Win64'
+# Versioned binaries can be reused without overwriting DLLs held by SSH sessions.
+$package = Join-Path $root ('OpenSSH-' + $expectedHash.Substring(0,12))
+$bin = Join-Path $package 'OpenSSH-Win64'
+if (!(Test-Path -LiteralPath (Join-Path $bin 'sshd.exe')) -or !(Test-Path -LiteralPath (Join-Path $bin 'ssh-keygen.exe'))) {
+  $package = Join-Path $root ('OpenSSH-' + $expectedHash.Substring(0,12) + '-' + [Guid]::NewGuid().ToString('N'))
+  Expand-Archive -LiteralPath $archive -DestinationPath $package
+  # Keep one verified package path stable for the next run.
+  if (!(Test-Path -LiteralPath (Join-Path $root ('OpenSSH-' + $expectedHash.Substring(0,12))))) {
+    $stable = Join-Path $root ('OpenSSH-' + $expectedHash.Substring(0,12))
+    Move-Item -LiteralPath $package -Destination $stable
+    $package = $stable
+  }
+  $bin = Join-Path $package 'OpenSSH-Win64'
+}
+Write-Host 'Download verified. Configuring LAN support.'
 $sshd = Join-Path $bin 'sshd.exe'
 $keygen = Join-Path $bin 'ssh-keygen.exe'
 if (!(Test-Path $sshd)) { throw 'OpenSSH executable missing from verified archive.' }
 # Unprivileged SSH children must be able to traverse to and execute public binaries.
 & icacls.exe $root /grant:r '*S-1-5-32-545:RX' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Cannot grant support directory traversal.' }
+& icacls.exe $package /grant:r '*S-1-5-32-545:RX' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Cannot grant SSH package traversal.' }
 & icacls.exe $bin /grant:r '*S-1-5-32-545:(OI)(CI)RX' /T /Q | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Cannot grant SSH program read/execute.' }
 & icacls.exe $bin /setowner '*S-1-5-32-544' /T /Q | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Cannot set SSH program ownership.' }
+$testKey = Join-Path $root 'support-key-check.pub'
+try {
+  $publicKey | Set-Content -LiteralPath $testKey -Encoding ASCII
+  & $keygen -lf $testKey | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'SSH public key validation failed.' }
+} finally { Remove-Item -LiteralPath $testKey -ErrorAction SilentlyContinue }
 # Dedicated host key; leave the normal SSH service and configuration untouched.
 $hostKeyFile = Join-Path $root 'ssh_host_ed25519_key'
 if (!(Test-Path $hostKeyFile)) {
@@ -69,6 +113,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot reset SSH host key permissions.' }
 if ($LASTEXITCODE -ne 0) { throw 'Cannot restrict SSH host key permissions.' }
 & icacls.exe $hostKeyFile /setowner '*S-1-5-18' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Cannot set SYSTEM owner on SSH host key.' }
+if (!(Test-Path -LiteralPath ($hostKeyFile + '.pub'))) {
+  $hostPublic = & $keygen -y -f $hostKeyFile
+  if ($LASTEXITCODE -ne 0) { throw 'Cannot recover SSH host public key.' }
+  $hostPublic | Set-Content -LiteralPath ($hostKeyFile + '.pub') -Encoding ASCII
+}
 $authorizedKeys = Join-Path $root 'authorized_keys'
 ('from="' + $macIP + '",no-agent-forwarding,no-port-forwarding,no-X11-forwarding ' + $publicKey) | Set-Content -Encoding ASCII $authorizedKeys
 $config = Join-Path $root 'sshd_config'
@@ -93,6 +142,8 @@ Subsystem sftp internal-sftp
 "@ | Set-Content -Encoding ASCII $config
 & $sshd -t -f $config
 if ($LASTEXITCODE -ne 0) { throw 'SSH configuration validation failed.' }
+$existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+if ($existingTask -and $existingTask.State -eq 'Running') { Stop-ScheduledTask -TaskName $taskName }
 Get-NetFirewallRule -Name $taskName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule -Name $taskName -DisplayName 'ESP32 printer support from Mac only' -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -RemoteAddress $macIP -Program $sshd -Profile Any | Out-Null
 # Win32 opens the log exclusively; re-executed session/auth processes need unique logs.
@@ -104,7 +155,7 @@ Start-ScheduledTask -TaskName $taskName
 $listening = $null
 for ($i=0; $i -lt 10; $i++) {
   Start-Sleep -Seconds 1
-  $listening = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
+  $listening = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Where-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Path -eq $sshd }
   if ($listening) { break }
 }
 if (!$listening) {
@@ -115,10 +166,11 @@ if (!$listening) {
   throw 'Support SSH endpoint did not start.'
 }
 Write-Host "SSH support ready on TCP $port; allowed support computer: $macIP"
-$addresses = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '192.168.1.*' } | Select-Object -ExpandProperty IPAddress)
+$addresses = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.AddressState -eq 'Preferred' } | Select-Object -ExpandProperty IPAddress)
 $fingerprint = & $keygen -lf "$hostKeyFile.pub"
 $report = @{support=@{user=$login;addresses=$addresses;port=$port;host_key=(Get-Content "$hostKeyFile.pub" -Raw).Trim();fingerprint="$fingerprint"}} | ConvertTo-Json -Depth 5
 $report | Set-Content -Encoding UTF8 "$root\connection.json"
+@{ip=$macIP;key=$publicKey} | ConvertTo-Json | Set-Content -LiteralPath $saved -Encoding UTF8
 if (!$NoReport) { try {
   Invoke-WebRequest -UseBasicParsing -Method Post -Uri "http://$StationIP/support/windows" -Body @{token=$Token;data=$report} | Out-Null
   Write-Host 'Remote support ready. Connection details uploaded to ESP.'

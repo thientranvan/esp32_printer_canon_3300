@@ -35,7 +35,7 @@ Hết giấy giữa lệnh web: [quan sát Máy 1 và bản sửa A0A1](docs/pap
 - ESP: mở http://192.168.1.199 để xem trạng thái, tải bộ cài và sao chép lệnh hiện tại. Các đường dẫn `/setup/*.ps1` cũ chuyển hướng sang GitHub; firmware không nhúng bộ cài.
 - Hiện hỗ trợ A4, cassette 1, một/hai mặt cạnh dài hoặc ngắn, ngang/dọc và nhiều trang trên một mặt qua driver/ứng dụng. Mỗi máy chạy cầu nối riêng; ESP giữ USB, không cần máy trung gian bật cố định.
 
-Chẩn đoán: [script](installers/esp32-printer-diagnostics.ps1) nhận `-StationIP` và `-Token` từ trang ESP đã đăng nhập; token đổi khi ESP khởi động lại. Hỗ trợ từ xa: [script](installers/esp32-printer-remote-v3.ps1) hỏi IP và khóa công khai máy hỗ trợ, chỉ dành cho quản trị có chủ đích; không cần cho việc in.
+Chẩn đoán: [script](installers/esp32-printer-diagnostics.ps1) nhận `-StationIP` và `-Token` từ trang ESP đã đăng nhập; token đổi khi ESP khởi động lại. Hỗ trợ Windows độc lập: tải [ESP32PrinterSupport.cmd](installers/ESP32PrinterSupport.cmd), bấm đúp, chọn bật/sửa hoặc dừng; dùng được lần đầu và chạy lại, không cần ESP/token. Xem [hướng dẫn và giới hạn kiểm thử](docs/windows-support.md). [PS1 gốc](installers/esp32-printer-remote-v3.ps1) cho phép chỉ định IP/khóa công khai máy hỗ trợ; không cần cho việc in.
 
 ## Nhiều trạm và in từ web
 
