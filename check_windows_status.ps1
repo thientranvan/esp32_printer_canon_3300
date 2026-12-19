@@ -20,7 +20,7 @@ $model=[scriptblock]::Create([regex]::Match($ui,'(?s)function Get-DeviceView\(\$
 $s=[pscustomobject]@{connected=$true;responsive=$true;active=$false;capt=[pscustomobject]@{fresh=$true;service_error=$true;service_code='E100 0000'}}
 $v=Get-DeviceView $s
 if ($v.Title -notmatch 'E100 0000' -or $v.Kind -ne 'error') {throw 'Exact Canon fault missing'}
-if ((Get-DeviceView $null).Kind -ne 'error') {throw 'Offline not an error'}
+if ((Get-DeviceView $null).Kind -ne 'offline') {throw 'Offline state misclassified'}
 $s.capt.service_error=$false;$s.active=$true;$s | Add-Member NoteProperty job_control ([pscustomobject]@{id='test';state='printing';active=$true;total=0;completed=0})
 if ((Get-DeviceView $s).Progress -match '/') {throw 'Invented page total'}
 $s.job_control.total=3;$s.job_control.completed=1
