@@ -10,7 +10,7 @@ assert 'app.run' not in source and 'app.delegate=target' not in source
 installer=Path('install_mac.sh').read_text()
 agent=installer.split('cat > "$work/window.plist" <<EOF\n',1)[1].split('\nEOF',1)[0]
 settings=plistlib.loads(agent.encode())
-assert settings['RunAtLoad'] and settings['KeepAlive']=={'SuccessfulExit':False}
+assert not settings['RunAtLoad'] and 'KeepAlive' not in settings
 assert '-replace OSAAppletStayOpen -bool true' in installer
 import os,json
 key_result=Path('/tmp')/('esp32-key-check-'+str(os.getpid()))

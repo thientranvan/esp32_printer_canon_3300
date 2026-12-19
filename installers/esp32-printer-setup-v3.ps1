@@ -198,7 +198,7 @@ $tray=New-Object Windows.Forms.NotifyIcon;$tray.Icon=$appIcon;$tray.Text='Canon 
 $tray.add_DoubleClick({Show-Monitor})
 $menu=New-Object Windows.Forms.ContextMenuStrip
 [void]$menu.Items.Add('Mở trạng thái',$null,{Show-Monitor})
-[void]$menu.Items.Add('Thoát theo dõi',$null,{$script:exitMonitor=$true;$form.Close()})
+[void]$menu.Items.Add('Thoát theo dõi',$null,{$script:exitMonitor=$true;$form.Close();[Windows.Forms.Application]::ExitThread()})
 $tray.ContextMenuStrip=$menu
 $form.add_FormClosing({param($sender,$eventArgs) if (!$script:exitMonitor) {$eventArgs.Cancel=$true;$form.Hide()}})
 $eventPath=Join-Path (Split-Path $Config) 'print-event.txt'
@@ -226,13 +226,14 @@ $timer.add_Tick({
    if ($s.job_control.active -and $s.job_control.total -gt 0) {$bar.Value=[int][Math]::Max(0,[Math]::Min(100,100.0*$s.job_control.completed/$s.job_control.total))}
    elseif ($s.job_control.active) {$bar.Style='Marquee'}
    $signal=if ($view.Kind -in @('error','warning','offline')) {$view.Title+$view.Detail} else {''}
-   if ($signal -and $signal -ne $script:lastSignal) {Show-Monitor};$script:lastSignal=$signal
+   if ($signal -and $signal -ne $script:lastSignal -and $script:hasLocalJobs) {Show-Monitor};$script:lastSignal=$signal
    $footer.Text="Cập nhật $(Get-Date -Format HH:mm:ss) | Bộ đếm tính theo mặt in; spool không xác nhận giấy đã ra."
   }
   if (!$script:download -and (Get-Date) -ge $script:nextPoll) {
    $settings=Get-Content -LiteralPath $Config -Raw | ConvertFrom-Json
    $heading.Text=$settings.name;$identity.Text="Canon LBP3300  |  $($settings.ip)"
    $jobs=@(Get-PrintJob -PrinterName $settings.name -ErrorAction SilentlyContinue)
+   $script:hasLocalJobs=$jobs.Count -gt 0
    $key=($jobs | ForEach-Object {$_.ID}) -join ','
    if ($key -and $key -ne $script:lastJobs) {Show-Monitor};$script:lastJobs=$key
    $queueTitle.Text="Hàng đợi Windows — $($jobs.Count) lệnh"
@@ -251,7 +252,7 @@ $timer.add_Tick({
  } catch {$footer.Text="Không đọc được trạng thái: $($_.Exception.Message)"}
 })
 $timer.Start()
-try {[Windows.Forms.Application]::Run($form)} finally {$timer.Dispose();if ($script:client) {$script:client.CancelAsync();$script:client.Dispose()};$tray.Dispose();$appIcon.Dispose();$mutex.Dispose()}
+try {[Windows.Forms.Application]::Run()} finally {$timer.Dispose();if ($script:client) {$script:client.CancelAsync();$script:client.Dispose()};$tray.Dispose();$appIcon.Dispose();$mutex.Dispose()}
 
 '@
 [IO.File]::WriteAllText("$statusRoot\status.ps1",$statusSource,[Text.UTF8Encoding]::new($true))

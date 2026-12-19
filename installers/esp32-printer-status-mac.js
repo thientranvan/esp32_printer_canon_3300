@@ -102,7 +102,7 @@ function run(argv) {
         lastStatus=s;var v=deviceView(s);if(localProblem&&v.kind!=='error'&&v.kind!=='offline')v=localProblem;state.stringValue=$(v.title);message.stringValue=$(v.detail);var color={ready:$.NSColor.systemGreenColor,busy:$.NSColor.systemBlueColor,warning:$.NSColor.colorWithSRGBRedGreenBlueAlpha(0.52,0.33,0,1),error:$.NSColor.systemRedColor,offline:$.NSColor.secondaryLabelColor}[v.kind];state.textColor=color;
         var symbol={ready:'checkmark.circle.fill',busy:'printer.fill',warning:'exclamationmark.triangle.fill',error:'xmark.octagon.fill',offline:'wifi.slash'}[v.kind];statusIcon.image=$.NSImage.imageWithSystemSymbolNameAccessibilityDescription($(symbol),$(v.title));statusIcon.contentTintColor=color;
         var view=jobView(s);progress.doubleValue=view.value;progressText.stringValue=$(localProblem?'Lệnh đang bị chặn tại hàng đợi Mac. Xem nguyên nhân bên trên.':view.text);
-        var error=v.error?v.title+v.detail:'';if(s&&s.job_control&&s.job_control.state==='uncertain')error+='uncertain:'+s.job_control.id;if(error && error!==lastError)show();lastError=error;
+        var error=v.error?v.title+v.detail:'';if(s&&s.job_control&&s.job_control.state==='uncertain')error+='uncertain:'+s.job_control.id;if(error && error!==lastError && rows.length)show();lastError=error;
         if(Date.now()>actionUntil)footer.stringValue=$('Cập nhật '+new Date().toLocaleTimeString()+' | Điều khiển hàng đợi Mac; trang đã gửi vẫn có thể được in.');
     }
     function selectedJob(){var row=Number(table.selectedRow);return row>=0&&row<rows.length?rows[row]:null;}
