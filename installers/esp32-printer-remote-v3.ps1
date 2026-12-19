@@ -1,23 +1,25 @@
-param([string]$Token, [string]$StationIP)
+param([string]$Token, [string]$StationIP, [string]$SupportIP, [string]$SupportPublicKey, [switch]$NoReport)
 # Run once in an elevated Windows PowerShell. Dedicated LAN-only support endpoint.
 $ErrorActionPreference = 'Stop'
-if (!$StationIP) { $StationIP=Read-Host 'ESP IPv4 address' }
-$address=$null
-if ($StationIP -notmatch '^([0-9]{1,3}\.){3}[0-9]{1,3}$' -or ![Net.IPAddress]::TryParse($StationIP,[ref]$address) -or $address.AddressFamily -ne 'InterNetwork') { throw 'Invalid ESP IPv4 address.' }
-$StationIP=$address.ToString()
-if (!$Token) { $Token = Read-Host 'ESP report token (from authenticated ESP web page)' }
-Write-Host 'ESP32 remote support v3 - host key ACL fix'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)
 if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Open PowerShell as administrator.' }
+if (!$NoReport) {
+  if (!$StationIP) { $StationIP=Read-Host 'ESP IPv4 address' }
+  $address=$null
+  if ($StationIP -notmatch '^([0-9]{1,3}\.){3}[0-9]{1,3}$' -or ![Net.IPAddress]::TryParse($StationIP,[ref]$address) -or $address.AddressFamily -ne 'InterNetwork') { throw 'Invalid ESP IPv4 address.' }
+  $StationIP=$address.ToString()
+  if (!$Token) { $Token = Read-Host 'ESP report token (from authenticated ESP web page)' }
+}
+Write-Host 'ESP32 remote support v3 - portable SSH, no Windows Update'
 $login = $identity.Name.ToLowerInvariant()
 if ($env:USERDOMAIN -eq $env:COMPUTERNAME) { $login = $env:USERNAME.ToLowerInvariant() }
 $root = Join-Path $env:ProgramData 'ESP32PrinterSupport'
 $taskName = 'ESP32PrinterSupport'
-$macIP = Read-Host 'Support computer IPv4 address'
+$macIP = if ($SupportIP) {$SupportIP} else {Read-Host 'Support computer IPv4 address'}
 $parsedIP = $null
 if (![Net.IPAddress]::TryParse($macIP, [ref]$parsedIP) -or $parsedIP.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { throw 'Invalid IPv4 address.' }
-$publicKey = Read-Host 'Support computer SSH public key (ssh-ed25519)'
+$publicKey = if ($SupportPublicKey) {$SupportPublicKey} else {Read-Host 'Support computer SSH public key (ssh-ed25519)'}
 if ($publicKey -notmatch '^ssh-ed25519 [A-Za-z0-9+/]{68}={0,2}( .*)?$') { throw 'Invalid Ed25519 public key.' }
 $port = 22222
 if (![Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Run 64-bit Windows PowerShell on an x64 Windows PC.' }
@@ -112,15 +114,16 @@ if (!$listening) {
   Get-ChildItem "$root\sshd-*.log" | Sort-Object LastWriteTime -Descending | Select-Object -First 3 | ForEach-Object { Get-Content $_.FullName -Tail 30 -ErrorAction SilentlyContinue }
   throw 'Support SSH endpoint did not start.'
 }
+Write-Host "SSH support ready on TCP $port; allowed support computer: $macIP"
 $addresses = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '192.168.1.*' } | Select-Object -ExpandProperty IPAddress)
 $fingerprint = & $keygen -lf "$hostKeyFile.pub"
 $report = @{support=@{user=$login;addresses=$addresses;port=$port;host_key=(Get-Content "$hostKeyFile.pub" -Raw).Trim();fingerprint="$fingerprint"}} | ConvertTo-Json -Depth 5
 $report | Set-Content -Encoding UTF8 "$root\connection.json"
-try {
+if (!$NoReport) { try {
   Invoke-WebRequest -UseBasicParsing -Method Post -Uri "http://$StationIP/support/windows" -Body @{token=$Token;data=$report} | Out-Null
   Write-Host 'Remote support ready. Connection details uploaded to ESP.'
 } catch {
   Write-Warning 'SSH is ready but upload failed. Send the connection details below.'
-}
+} }
 Write-Host $report
 Write-Host 'Disable access anytime (administrator): Stop-ScheduledTask -TaskName ESP32PrinterSupport; Disable-ScheduledTask -TaskName ESP32PrinterSupport; Remove-NetFirewallRule -Name ESP32PrinterSupport'
