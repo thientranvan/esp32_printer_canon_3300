@@ -182,11 +182,11 @@ EOF
 echo "Installed: $name ($host). Select A4, Cassette 1. Duplex: Canon Print Style / Binding Location; layout/orientation: application print dialog."
 # Desktop monitor runs as the logged-in user, never as the CUPS/root daemon.
 status_script="$source_dir/installers/esp32-printer-status-mac.js"
-status_sha=207d5f64339035ce59b41be95a28f868a5ea0071ba19173171ce2405b1acd16d
+status_sha=dce98e3c0f75bd6f3c3be9c090abfa3ba19f1cba03acf38b6bb5479397f1ba26
 if [ ! -f "$status_script" ]; then
   status_script="$work/esp32-printer-status-mac.js"
   /usr/bin/curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 \
-    https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/bfd20543f79533818f081c42b52535bbba0446e1/installers/esp32-printer-status-mac.js -o "$status_script"
+    https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/87fc2f61304aad202da5ddaa954271d18c0a5d40/installers/esp32-printer-status-mac.js -o "$status_script"
 fi
 [ "$(/usr/bin/shasum -a 256 "$status_script" | /usr/bin/cut -d' ' -f1)" = "$status_sha" ] || { echo 'Status monitor checksum mismatch.' >&2; exit 1; }
 /usr/bin/install -m 644 "$status_script" "$target_dir/status-mac.js"
@@ -216,7 +216,7 @@ cat > "$work/window.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>Label</key><string>$window_label</string>
 <key>ProgramArguments</key><array><string>$status_app/Contents/MacOS/applet</string></array>
-<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer>
+<key>RunAtLoad</key><false/>
 <key>LimitLoadToSessionType</key><string>Aqua</string></dict></plist>
 EOF
 /usr/bin/plutil -lint "$work/window.plist"
@@ -233,7 +233,7 @@ if [ "$console_uid" -ne 0 ]; then
   /bin/launchctl bootout "gui/$console_uid/$window_label" 2>/dev/null || true
   /bin/launchctl asuser "$console_uid" /usr/bin/sudo -u "#$console_uid" /bin/launchctl bootstrap "gui/$console_uid" "$window_plist"
 fi
-echo 'Native status window installed; opens for new print jobs and new printer faults.'
+echo 'Native status window installed; opens for print jobs, stays closed at login.'
 
 # Shared user watcher survives Cmd+Q without keeping any status app alive.
 watcher="$source_dir/mac_status_watch.pl"
