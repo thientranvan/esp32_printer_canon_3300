@@ -441,9 +441,9 @@ public static class Esp32CaptBridge {
   b[26]=(byte)(t.Month-1);b[27]=(byte)t.Day;b[28]=(byte)t.Hour;b[29]=(byte)t.Minute;b[30]=(byte)t.Second;b[31]=1;return b;
  }
  [System.Runtime.Serialization.DataContract] sealed class LanProfile {
-  [System.Runtime.Serialization.DataMember] public int schema;
-  [System.Runtime.Serialization.DataMember] public string id;
-  [System.Runtime.Serialization.DataMember] public string model;
+  [System.Runtime.Serialization.DataMember] public int schema=0;
+  [System.Runtime.Serialization.DataMember] public string id=null;
+  [System.Runtime.Serialization.DataMember] public string model=null;
  }
  static void VerifyLanStation(){
   var r=(HttpWebRequest)WebRequest.Create("http://__STATION_IP__/setup/profile.json");
@@ -558,6 +558,7 @@ public static class Esp32CaptBridge {
   HttpWebRequest r=(HttpWebRequest)WebRequest.Create("http://__STATION_IP__/printer/status");r.Proxy=null;r.Timeout=2000;r.ReadWriteTimeout=2000;
   try{VerifyLanStation();return ReadStatusResponse(r);}catch(Exception){
    CloudConfig c=ReadCloud();if(c==null)throw;
+   ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
    r=(HttpWebRequest)WebRequest.Create("https://quanly.lophocbinhminh.com/api/print/v1/client/stations/"+c.station_id+"/status");
    r.Headers["Authorization"]="Bearer "+c.token;r.AllowAutoRedirect=false;r.Timeout=5000;r.ReadWriteTimeout=5000;
    return ReadStatusResponse(r);
@@ -590,23 +591,34 @@ public static class Esp32CaptBridge {
       if(needed<4||needed>64)throw new IOException("Invalid printer status size");
       IntPtr data=System.Runtime.InteropServices.Marshal.AllocHGlobal((int)needed);uint current;
       try{if(!GetPrinter(handle,6,data,needed,out needed))throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());current=(uint)System.Runtime.InteropServices.Marshal.ReadInt32(data);}
-      finally{System.Runtime.InteropServices.Marshal.FreeHGlobal(data);}status=(current&~(uint)(0x80|2|8|0x10|0x00400000|0x20000|0x400|0x100000))|status;if(!SetPrinter(handle,6,ref status,0))File.WriteAllText(Path.Combine(Root,"monitor-error.txt"),"SetPrinter: "+System.Runtime.InteropServices.Marshal.GetLastWin32Error());}finally{ClosePrinter(handle);}}else throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+      finally{System.Runtime.InteropServices.Marshal.FreeHGlobal(data);}status=(current&~(uint)(0x80|2|8|0x10|0x00400000|0x20000|0x400|0x100000))|status;if(!SetPrinter(handle,6,ref status,0))File.WriteAllText(Path.Combine(Root,"monitor-error.txt"),"SetPrinter: "+System.Runtime.InteropServices.Marshal.GetLastWin32Error());else File.Delete(Path.Combine(Root,"monitor-error.txt"));}finally{ClosePrinter(handle);}}else throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
    }catch(Exception e){try{File.WriteAllText(Path.Combine(Root,"monitor-error.txt"),e.Message);}catch{}}
    Thread.Sleep(2000);
   }
  }
  static void Note(string text){File.WriteAllText(Path.Combine(Root,"status.txt"),DateTime.Now.ToString("s")+" "+text);}
+ static void ArchiveEmptyCaptures(string folder){
+  if(File.Exists(Path.Combine(folder,"pending.txt"))||File.Exists(Path.Combine(folder,"cloud-job.txt")))return;
+  foreach(string file in Directory.GetFiles(folder,"*.capt")){
+   if(File.Exists(file+".progress"))continue;
+   using(FileStream input=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.None)){if(input.Length!=0)continue;}
+   // Full capture validation precedes USB submission; zero bytes without a
+   // progress/receipt file cannot contain a submitted page. Preserve for audit.
+   string archive=Path.Combine(folder,"Archived");Directory.CreateDirectory(archive);
+   File.Move(file,Path.Combine(archive,"empty-"+Guid.NewGuid().ToString("N")+"-"+Path.GetFileName(file)));
+  }
+ }
 
  [System.Runtime.Serialization.DataContract] sealed class CloudConfig {
-  [System.Runtime.Serialization.DataMember] public int schema;
-  [System.Runtime.Serialization.DataMember] public string station_id;
-  [System.Runtime.Serialization.DataMember] public string token;
+  [System.Runtime.Serialization.DataMember] public int schema=0;
+  [System.Runtime.Serialization.DataMember] public string station_id=null;
+  [System.Runtime.Serialization.DataMember] public string token=null;
  }
  [System.Runtime.Serialization.DataContract] sealed class CloudReceipt {
-  [System.Runtime.Serialization.DataMember] public int schema;
-  [System.Runtime.Serialization.DataMember] public string station_id,client_job_id,sha256,state;
-  [System.Runtime.Serialization.DataMember] public int total,completed;
-  [System.Runtime.Serialization.DataMember] public bool progress_known;
+  [System.Runtime.Serialization.DataMember] public int schema=0;
+  [System.Runtime.Serialization.DataMember] public string station_id=null,client_job_id=null,sha256=null,state=null;
+  [System.Runtime.Serialization.DataMember] public int total=0,completed=0;
+  [System.Runtime.Serialization.DataMember] public bool progress_known=false;
  }
  static T CloudJson<T>(byte[] bytes){
   Need(bytes.Length<=65536,"Cloud response too large");
@@ -791,6 +803,7 @@ public static class Esp32CaptBridge {
     Need(created,"Another bridge is running");
     if(args.Length==2 && args[0]=="--send"){Send(args[1]);return 0;}
     Need(args.Length==0,"Unsupported arguments");
+    ArchiveEmptyCaptures(Root);
     Thread monitor=new Thread(MonitorPrinter);monitor.IsBackground=true;monitor.Start();monitorStarted=true;
     if(File.Exists(Path.Combine(Root,"cloud-job.txt"))){
      string[] captures=Directory.GetFiles(Root,"*.capt");Need(captures.Length==1,"Cloud receipt requires exactly one retained capture");
@@ -916,6 +929,7 @@ if (!$ready) {
  if (!$unresolved -or $running.State -ne 'Running' -or $note -notmatch '\bSTOPPED:.*Uncertain previous job') { Write-Host $note;throw 'Bridge did not start.' }
  Write-Warning 'Bridge updated and status monitor running. Print listener intentionally blocked by the preserved uncertain job.'
 }
+if($ready){$unresolved=(Test-Path "$root\pending.txt") -or @(Get-ChildItem "$root\*.capt" -ErrorAction SilentlyContinue).Count -gt 0}
 if (!$port) { Add-PrinterPort -Name $portName -PrinterHostAddress '127.0.0.1' -PortNumber $localPort }
 if ($existing) {
  if ($existing.Name -ne $printerName) { Rename-Printer -Name $existing.Name -NewName $printerName }

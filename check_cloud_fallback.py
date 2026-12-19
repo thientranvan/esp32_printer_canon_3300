@@ -81,6 +81,20 @@ cs=cs[:start]+r'''
  }
 '''+cs[end:]
 extra+=r'''
+  string emptyRoot=Path.Combine(Root,"empty-capture-check");Directory.CreateDirectory(emptyRoot);
+  try{
+   string empty=Path.Combine(emptyRoot,"old.capt"),full=Path.Combine(emptyRoot,"data.capt");
+   File.WriteAllBytes(empty,new byte[0]);File.WriteAllBytes(full,new byte[]{1,2,3});
+   File.WriteAllText(Path.Combine(emptyRoot,"pending.txt"),"retain");ArchiveEmptyCaptures(emptyRoot);
+   Need(File.Exists(empty),"Pending receipt must retain empty capture");File.Delete(Path.Combine(emptyRoot,"pending.txt"));
+   File.WriteAllText(Path.Combine(emptyRoot,"cloud-job.txt"),"retain");ArchiveEmptyCaptures(emptyRoot);
+   Need(File.Exists(empty),"Cloud receipt must retain empty capture");File.Delete(Path.Combine(emptyRoot,"cloud-job.txt"));
+   File.WriteAllText(empty+".progress","retain");ArchiveEmptyCaptures(emptyRoot);
+   Need(File.Exists(empty),"Progress must retain empty capture");File.Delete(empty+".progress");ArchiveEmptyCaptures(emptyRoot);
+   Need(!File.Exists(empty)&&File.Exists(full)&&new FileInfo(full).Length==3,"Only empty capture may retire");
+   string[] archived=Directory.GetFiles(Path.Combine(emptyRoot,"Archived"));Need(archived.Length==1&&new FileInfo(archived[0]).Length==0,"Empty capture must be archived");
+  }finally{Directory.Delete(emptyRoot,true);}
+  Console.WriteLine("PASS: archive empty capture without replay; keep nonempty data, pending/cloud receipts and progress");
   CloudConfig cloud=new CloudConfig{schema=1,station_id="esp32-1051db78a8fc",token=new string('t',48)};
   CloudSend(cloud,parsed,Path.Combine(Root,"capture.capt"));
   Need(cloudIds.Count==2&&cloudIds[0]==cloudIds[1],"Dropped response changed identity");
@@ -94,6 +108,6 @@ extra+=r'''
 cs=cs.replace('  Console.WriteLine("PASS: parser,',extra+'  Console.WriteLine("PASS: parser,')
 with tempfile.TemporaryDirectory() as tmp:
  f=Path(tmp)/'bridge.cs';f.write_text(cs);exe=Path(tmp)/'bridge.exe'
- subprocess.run(['/opt/homebrew/bin/mcs','-r:System.Runtime.Serialization','-out:'+str(exe),str(f)],check=True)
+ subprocess.run(['/opt/homebrew/bin/mcs','-warnaserror+','-r:System.Runtime.Serialization','-out:'+str(exe),str(f)],check=True)
  subprocess.run(['/opt/homebrew/bin/mono',str(exe),'--self-test'],check=True,timeout=30)
 print('PASS: client configuration validation, ACL mode, unresolved credential replacement guard')
