@@ -159,3 +159,16 @@ chứa mật khẩu thiết bị, 1.431.824 byte, SHA-256
 Chưa nghiệm thu bản này trên giấy; manifest/bin stable của cả ba máy vẫn
 giữ 2026112901. Lần in công việc tiếp theo có thể cung cấp dấu vết còn
 thiếu; không gọi gói chẩn đoán là bản đã sửa dứt điểm.
+
+## Phát hành OTA chung theo yêu cầu người dùng
+
+Người dùng yêu cầu phát hành chung bản 2026122002 sau khi được thông báo
+lỗi gián đoạn CAPT còn lại chưa xử lý dứt điểm. Dùng nguyên binary public
+đã nạp Máy 1 ở trên, không build lại; cập nhật version mặc định trong source
+và công bố `firmware/station.bin` cùng `firmware/latest.json` trong một
+commit. Giữ `hardware_validated=false`, `release_stage=airprint-preview`.
+
+Các bo có Internet tự kiểm tra mỗi 60 giây khi rảnh; không cắt job đang in
+hoặc vượt khóa đối soát/hủy chưa xác minh. Máy 1 đã xác nhận chạy 2026122002;
+việc công bố không đồng nghĩa Máy 2/3 đã tải và nạp xong. Không cần cài lại
+driver/bộ cài máy tính cho thay đổi firmware này.

@@ -1,5 +1,12 @@
 # OTA tự động từ bản build sẵn trên GitHub
 
+Phát hành chung **2026122002** ngày 20/12/2026 theo yêu cầu người dùng:
+sửa chờ giấy khi còn mặt trước trong đường đảo, giới hạn raster chưa hoàn
+tất, giảm chờ USB và bổ sung dấu vết lỗi CAPT. Máy 1 đã chạy bản này;
+chưa nghiệm thu giấy của 2026122002 và chưa xác nhận Máy 2/3 đã cập nhật.
+Lỗi gián đoạn CAPT tạo tờ phế chưa được kết luận hết; xem
+[bằng chứng và giới hạn](may1-duplex-missing-front-20261220.md).
+
 ESP không build mã nguồn. Khi có Wi-Fi, đồng hồ TLS hợp lệ và trạm rảnh, ESP kiểm tra mỗi 60 giây
 (không cần khởi động lại) qua `firmware/latest.json` trên nhánh `main`. Nếu có phiên bản
 mới hơn cho `esp32-s3-n16r8`, tải `firmware/station.bin`, ghi phân vùng OTA,
