@@ -20,6 +20,15 @@ static DownloadView downloadSnapshot(){portENTER_CRITICAL(&cloudLock);auto v=dow
 static void downloadProgress(const DownloadView &v){portENTER_CRITICAL(&cloudLock);downloadView=v;portEXIT_CRITICAL(&cloudLock);}
 static String downloadJSON(){auto v=downloadSnapshot();return String("{\"attempt\":")+v.attempt+",\"expected\":"+v.expected+",\"received\":"+v.received+",\"duration_ms\":"+v.duration+",\"http\":"+v.http+",\"error\":"+v.error+",\"phase\":"+jsonString(v.phase)+"}";}
 static CloudView cloudView={"disabled","","",0,0,0,0,0,0,0,false};
+struct CloudEngineFailure {
+  unsigned sequence=0,side=0,page=0,band=0,offset=0,expected=0,opcode=0,decoded=0,started=0,exiting=0,completed=0;
+  int error=0,reply=-1;char stage[24]={},job[65]={};
+};
+static CloudEngineFailure cloudEngineFailure;
+static String cloudEngineFailureJSON(){
+  portENTER_CRITICAL(&cloudLock);auto v=cloudEngineFailure;portEXIT_CRITICAL(&cloudLock);
+  return String("{\"sequence\":")+v.sequence+",\"job_id\":"+jsonString(v.job)+",\"stage\":"+jsonString(v.stage)+",\"side\":"+v.side+",\"source_page\":"+v.page+",\"band\":"+v.band+",\"offset\":"+v.offset+",\"expected_counter\":"+v.expected+",\"opcode\":"+v.opcode+",\"error\":"+v.error+",\"reply_code\":"+(v.reply>=0?String(v.reply):String("null"))+",\"decoded\":"+v.decoded+",\"started\":"+v.started+",\"exiting\":"+v.exiting+",\"completed\":"+v.completed+"}";
+}
 static bool cloudBusy() { return cloudWorking.load(); }
 static CloudView cloudSnapshot() { portENTER_CRITICAL(&cloudLock); auto v=cloudView; portEXIT_CRITICAL(&cloudLock); return v; }
 static void cloudState(const char *state,const char *error="",const char *waitReason="") {
@@ -29,7 +38,7 @@ static void cloudState(const char *state,const char *error="",const char *waitRe
 static String cloudStatusJSON() {
   auto v=cloudSnapshot();
   return String("{\"download\":")+downloadJSON()+",\"enabled\":"+(stationSettings.cloudEnabled?"true":"false")+",\"state\":"+jsonString(v.state)+
-    ",\"error\":"+jsonString(v.error)+",\"wait_reason\":"+jsonString(v.waitReason)+",\"http\":"+v.http+",\"heartbeat_http\":"+v.heartbeatHttp+",\"claim_http\":"+v.claimHttp+",\"event_http\":"+v.eventHttp+",\"heartbeat_diagnostic\":"+jsonString(v.heartbeatDiagnostic)+",\"heartbeat_duration_ms\":"+v.heartbeatDurationMs+",\"heartbeat_failures\":"+v.heartbeatFailures+",\"job\":"+jsonString(v.job)+
+    ",\"engine_failure\":"+cloudEngineFailureJSON()+",\"error\":"+jsonString(v.error)+",\"wait_reason\":"+jsonString(v.waitReason)+",\"http\":"+v.http+",\"heartbeat_http\":"+v.heartbeatHttp+",\"claim_http\":"+v.claimHttp+",\"event_http\":"+v.eventHttp+",\"heartbeat_diagnostic\":"+jsonString(v.heartbeatDiagnostic)+",\"heartbeat_duration_ms\":"+v.heartbeatDurationMs+",\"heartbeat_failures\":"+v.heartbeatFailures+",\"job\":"+jsonString(v.job)+
     ",\"progress_known\":"+(v.progressKnown?"true":"false")+",\"total\":"+v.total+",\"submitted\":"+v.submitted+",\"completed\":"+v.completed+"}";
 }
 static String cloudText(cJSON *object,const char *key) {
@@ -259,6 +268,18 @@ static bool captExchange(uint8_t *buffer,size_t capacity,uint32_t owner,unsigned
 static bool cloudCommand(unsigned op,const uint8_t *payload=nullptr,size_t size=0,bool reply=true) {
   return captExchange(cloudBuffer,sizeof(cloudBuffer),CloudOwner,op,payload,size,reply);
 }
+static bool cloudPrintFailed(const char *stage,unsigned side,unsigned page,unsigned band=0,unsigned offset=0,unsigned expected=0){
+  CloudEngineFailure v;v.side=side;v.page=page;v.band=band;v.offset=offset;v.expected=expected;
+  v.opcode=captLastOpcode.load();v.error=captCommand.error;strlcpy(v.stage,stage,sizeof(v.stage));
+  auto j=jobSnapshot();strlcpy(v.job,j.id,sizeof(v.job));
+  if(captCommand.input&&Prepared::u16(cloudBuffer)==v.opcode&&Prepared::u16(cloudBuffer+2)>=6)v.reply=Prepared::u16(cloudBuffer+4);
+  portENTER_CRITICAL(&captTelemetryLock);
+  if(captRawSize>=40){auto f=CaptStatus::decode(captRawStatus);v.decoded=f.decoded;v.started=f.started;v.exiting=f.exiting;v.completed=f.completed;}
+  portEXIT_CRITICAL(&captTelemetryLock);
+  portENTER_CRITICAL(&cloudLock);v.sequence=cloudEngineFailure.sequence+1;cloudEngineFailure=v;portEXIT_CRITICAL(&cloudLock);
+  Serial.printf("CAPT engine failure stage=%s side=%u page=%u band=%u offset=%u expected=%u opcode=%04x error=%d reply=%d counters=%u/%u/%u/%u\n",v.stage,v.side,v.page,v.band,v.offset,v.expected,v.opcode,v.error,v.reply,v.decoded,v.started,v.exiting,v.completed);
+  return false;
+}
 // Canon LBP3300: GoOffline(1), ClearMisprint, ClearError, DiscardData,
 // cancelled job info (stage 4), release reservation. No engine/USB power reset.
 static bool cancelCapt(uint32_t owner,bool report) {
@@ -325,7 +346,7 @@ static bool lanResetInterruptedSession(uint32_t owner,PrintRecovery::Checkpoint 
  return true;
 }
 static PrintRecovery::Checkpoint cloudRecovery;
-static bool cloudTracking=false,cloudPreflight=false;static uint32_t cloudFaultTime=0;
+static bool cloudTracking=false,cloudPreflight=false,cloudCompletingDuplex=false;static uint32_t cloudFaultTime=0;
 static bool cloudPollPaper(bool force=false) {
   static uint32_t queriedAt=0;
   if(!force&&queriedAt&&uint32_t(millis()-queriedAt)<500)return true;
@@ -349,7 +370,10 @@ static bool cloudCounters(unsigned *c) {
     if(!cloudPollPaper())return false;
     // Cloud renderer selects Cassette 1. General A0A8 does not reliably keep
     // paper_required set while this source is empty; A0A1 is authoritative.
-    int paper=captPaperPresent(1);bool paperBlocked=paper!=1;
+    // An empty input tray must not starve the front of a sheet already in
+    // the duplex path. Real paper-request/jam/cover flags still block.
+    int paper=captPaperPresent(1);
+    bool paperBlocked=paper!=1&&!(paper==0&&cloudTracking&&cloudCompletingDuplex);
     bool misprint=cloudBuffer[16]&0x80;
     bool blocked=flags.service||flags.jam||flags.cover||flags.paper||misprint||paperBlocked;
     // Canon ClearErrorMisprint: acknowledge latched errors even while the
@@ -358,7 +382,7 @@ static bool cloudCounters(unsigned *c) {
     bool clearError=cloudBuffer[13]&0x4f;
     bool clearMisprint=misprint&&!(cloudBuffer[12]&4);
     if(cloudTracking&&j.printerSession&&j.sessionEpoch==printerEpoch.load()&&
-       !flags.service&&!flags.cover&&!paperBlocked&&(clearError||clearMisprint)&&
+       !flags.service&&!flags.cover&&paper==1&&(clearError||clearMisprint)&&
        (!cleared||uint32_t(millis()-clearAt)>=1000)){
       clearAt=millis();cleared=true;
       if((clearError&&!cloudCommand(0xE0A2))||(clearMisprint&&!cloudCommand(0xE0A3)))return false;
@@ -437,14 +461,15 @@ static bool cloudResetInterruptedSession(bool transportReset=false) {
   return true;
 }
 static bool cloudPrint(const Prepared::Job &job,unsigned base=0) {
-  cloudTracking=false;cloudPreflight=true;
+  cloudTracking=false;cloudPreflight=true;cloudCompletingDuplex=false;
   captSelectPaper(1); // Cloud jobs explicitly select Cassette 1 below.
-  if(!cloudCommand(0xA1A1) || Prepared::u16(cloudBuffer+2)<8 || Prepared::u16(cloudBuffer+6)!=0x2A94)return false;
+  if(!cloudCommand(0xA1A1) || Prepared::u16(cloudBuffer+2)<8 || Prepared::u16(cloudBuffer+6)!=0x2A94)return cloudPrintFailed("preflight_model",0,0);
   // Read-only preflight: an unfinished old session is not a paper/cover fault.
   // Keep observing it; no USB epoch change is needed if its counters catch up.
   unsigned c[4];bool waiting=false;
   while(true){
-    if(!cloudCheckpoint()||!cloudCounters(c))return false;
+    if(!cloudCheckpoint())return false;
+    if(!cloudCounters(c))return cloudPrintFailed("preflight_status",0,0);
     if((c[0]==c[1]&&c[0]==c[2]&&c[0]==c[3])||!(Prepared::u16(cloudBuffer+12)&0x84))break;
     char message[128];snprintf(message,sizeof(message),"Previous CAPT session unfinished (%u/%u/%u/%u); monitoring printer counters; keep power connected",c[0],c[1],c[2],c[3]);
     portENTER_CRITICAL(&jobLock);strcpy(currentJob.state,"waiting_printer");portEXIT_CRITICAL(&jobLock);
@@ -454,38 +479,40 @@ static bool cloudPrint(const Prepared::Job &job,unsigned base=0) {
   if(waiting){portENTER_CRITICAL(&jobLock);strcpy(currentJob.state,"printing");portEXIT_CRITICAL(&jobLock);cloudState("printing");}
   cloudPreflight=false;
   uint8_t reservation[8]={0,0,30};
-  if(!cloudCommand(0xA3A2)||!cloudCommand(0xA2A0,reservation,8)||Prepared::u16(cloudBuffer+2)!=8)return false;
+  if(!cloudCommand(0xA3A2)||!cloudCommand(0xA2A0,reservation,8)||Prepared::u16(cloudBuffer+2)!=8)return cloudPrintFailed("reservation",0,0);
   unsigned id=Prepared::u16(cloudBuffer+6);
   jobPrinterSession(id);
   uint8_t init[16]={};cloudPut32(init,0xADEADBEE);
-  if(!cloudInfo(id,1,0)||!cloudCommand(0xE0A3)||!cloudCommand(0xE0A2)||!cloudCommand(0xE0A4)||!cloudCommand(0xE0A5,init,16))return false;
+  if(!cloudInfo(id,1,0)||!cloudCommand(0xE0A3)||!cloudCommand(0xE0A2)||!cloudCommand(0xE0A4)||!cloudCommand(0xE0A5,init,16))return cloudPrintFailed("session_init",0,0);
   cloudRecovery.started=true;cloudTracking=true;
   unsigned number=0;
   for(size_t index=base;index<job.plan.size();++index) {
     auto side=job.plan[index];
+    cloudCompletingDuplex=side.flag==2;
     if(!cloudCheckpoint())return false;
-    // Engine start does not release the raster buffer. Use page_out, not
-    // page_printing (captdriver prn_lbp2900.c warns of shifted print otherwise).
-    // ponytail: two impressions retain a duplex pair; widen only after LBP3300 USB traces.
+    // ponytail: at most two unfinished impressions after the 20/12 bulk stall;
+    // widen only after real USB traces establish the printer's buffer credits.
     ++number;
-    if(number>2 && !cloudWait(2,number-2,60000))return false;
-    if(number>4 && !cloudWait(3,number-4,60000))return false;
+    if(number>2 && !cloudWait(3,number-2,60000))return cloudPrintFailed("pipeline_wait",base+number,side.page+1,0,0,number-2);
     if(!cloudCheckpoint())return false;
     const auto &page=job.pages[side.page];uint8_t params[64];memcpy(params,page.parameters,64);
     params[8]=2;params[9]=(params[9]&~6)|side.flag;params[10]=1;params[40]=1;
     uint8_t source[8]={2,1,0xB0,9,0xB3,13,1,uint8_t(params[9]&8)};
     if(!cloudCommand(0xE1A9,source,8)||Prepared::u16(cloudBuffer+2)!=6||Prepared::u16(cloudBuffer+4)!=0x100||
-       !cloudCommand(0xD0A9,params,64,false))return false;
-    for(auto band:page.bands) for(size_t p=0;p<band.size;p+=4092)
-      if(!cloudCommand(0xC0A0,band.data+p,min(size_t(4092),band.size-p),false))return false;
-    if(!cloudCommand(0xC0A4,nullptr,0,false)||!cloudWait(0,number,20000,true)||!cloudInfo(id,2,number))return false;
+       !cloudCommand(0xD0A9,params,64,false))return cloudPrintFailed("page_parameters",base+number,side.page+1);
+    unsigned bandNumber=0;
+    for(auto band:page.bands){++bandNumber;for(size_t p=0;p<band.size;p+=4092)
+      if(!cloudCommand(0xC0A0,band.data+p,min(size_t(4092),band.size-p),false))return cloudPrintFailed("raster",base+number,side.page+1,bandNumber,p);}
+    if(!cloudCommand(0xC0A4,nullptr,0,false))return cloudPrintFailed("raster_end",base+number,side.page+1);
+    if(!cloudWait(0,number,20000,true))return cloudPrintFailed("decode_wait",base+number,side.page+1,0,0,number);
+    if(!cloudInfo(id,2,number))return cloudPrintFailed("page_info",base+number,side.page+1);
     if(!cloudCheckpoint())return false;
     uint8_t n[2];cloudPut16(n,number);
-    if(!cloudCommand(0xE0A7,n,2)||!cloudInfo(id,6,number))return false;
+    if(!cloudCommand(0xE0A7,n,2)||!cloudInfo(id,6,number))return cloudPrintFailed("page_start",base+number,side.page+1);
     portENTER_CRITICAL(&cloudLock);cloudView.submitted=base+number;portEXIT_CRITICAL(&cloudLock);cloudHeartbeat();
   }
-  if(!cloudWait(3,number,60000)||!cloudInfo(id,4,number))return false;
-  uint8_t release[2];cloudPut16(release,id);return cloudCommand(0xE0A9,release,2);
+  if(!cloudWait(3,number,60000)||!cloudInfo(id,4,number))return cloudPrintFailed("completion_wait",base+number,0,0,0,number);
+  uint8_t release[2];cloudPut16(release,id);return cloudCommand(0xE0A9,release,2)||cloudPrintFailed("release",base+number,0);
 }
 static void cloudTask(void *) {
   Preferences journal;

@@ -19,6 +19,7 @@ struct CaptCommand {
 static CaptCommand captCommand;
 static std::atomic<unsigned> captLastOpcode{0},captFailureOpcode{0},captFailureEndpoint{0},captFailureAt{0},captFailures{0};
 static std::atomic<int> captLastError{0},captFirstError{0};
+static std::atomic<unsigned> captFailureRequested{0},captFailureActual{0};
 static std::atomic<unsigned> captFirstOpcode{0},captFirstEndpoint{0};
 static void captTransferFailed(int error,unsigned endpoint) {
   captLastError.store(error);captFailureOpcode.store(captLastOpcode.load());
@@ -29,7 +30,7 @@ static void captTransferFailed(int error,unsigned endpoint) {
 static String captTransportJSON() {
   return String("{\"repair_state\":")+printerRepair.load()+",\"repair_error\":"+printerRepairError.load()+",\"state\":"+captCommand.state.load()+",\"failures\":"+captFailures.load()+
     ",\"repair_step\":"+printerRepairStep.load()+",\"repair_transfer_status\":"+printerRepairTransferStatus.load()+",\"first_error\":"+captFirstError.load()+",\"first_opcode\":"+captFirstOpcode.load()+",\"first_endpoint\":"+captFirstEndpoint.load()+
-    ",\"last_error\":"+captLastError.load()+",\"opcode\":"+captFailureOpcode.load()+
+    ",\"last_error\":"+captLastError.load()+",\"requested_bytes\":"+captFailureRequested.load()+",\"actual_bytes\":"+captFailureActual.load()+",\"opcode\":"+captFailureOpcode.load()+
     ",\"endpoint\":"+captFailureEndpoint.load()+",\"error_age_ms\":"+
     (captFailures.load()?String(uint32_t(millis()-captFailureAt.load())):String("null"))+"}";
 }
@@ -149,7 +150,7 @@ static usb_transfer_t *captTransferBuffer=nullptr;
 static bool prepareCaptTransfer(){return captTransferBuffer||usb_host_transfer_alloc(4096,0,&captTransferBuffer)==ESP_OK;}
 static void captTransferDone(usb_transfer_t *) { captCommand.done = true; }
 
-static void serviceCapt(USBContext &context) {
+static void serviceCapt(USBContext &context,USBStatus &status) {
   if(context.gone){
     captFrames.reset();portENTER_CRITICAL(&captTelemetryLock);
     captRawSize=0;captRawAt=captServiceAt=0;captServiceCode=captServiceSub=0;
@@ -181,10 +182,12 @@ static void serviceCapt(USBContext &context) {
     transfer->device_handle = context.device;
     transfer->bEndpointAddress = command.input ? 0x82 : 0x01;
     transfer->num_bytes = command.size;
+    transfer->actual_num_bytes = 0;
     transfer->callback = captTransferDone;
     if (!command.input) memcpy(transfer->data_buffer, command.data, command.size);
     command.error = usb_host_transfer_submit(transfer);
     if (command.error != ESP_OK) {
+      captFailureRequested.store(command.size);captFailureActual.store(0);
       captTransferFailed(command.error,transfer->bEndpointAddress);
       command.transfer = nullptr;
       command.state.store(3);
@@ -211,7 +214,14 @@ static void serviceCapt(USBContext &context) {
       esp_err_t cleared = usb_host_endpoint_clear(context.device, transfer->bEndpointAddress);
       if (cleared != ESP_OK && command.error == ESP_OK) command.error = cleared;
     }
-    if(command.error!=ESP_OK)captTransferFailed(command.error,transfer->bEndpointAddress);
+    if(command.error!=ESP_OK){
+      captFailureRequested.store(command.size);captFailureActual.store(transfer->actual_num_bytes);
+      captTransferFailed(command.error,transfer->bEndpointAddress);
+    }else{
+      // Successful bulk traffic proves USB liveness without interleaving
+      // GET_DEVICE_ID with raster. CAPT freshness remains independently checked.
+      status.responsive=true;status.responseAt=millis();status.heartbeatError=ESP_OK;publishUSB(status);
+    }
     command.transfer = nullptr;
     command.state.store(3);
   } else if (state == 2 && uint32_t(millis() - command.started) >= CaptStatus::transferTimeout(command.input,captLastOpcode.load())) {

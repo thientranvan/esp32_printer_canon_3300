@@ -137,7 +137,21 @@ Ví dụ body (thêm field tương thích được phép):
 `printer.state`: `recovering`, `error` (USB error), `disconnected`, `unresponsive`,
 `busy_lan`, `busy_cloud`, `idle`. `idle` chỉ có nghĩa không có phiên in đang hoạt động,
 **không xác nhận đủ giấy, hết kẹt, có toner hoặc mọi cảm biến đều tốt**.
-`usb_responsive` là phản hồi GET_DEVICE_ID, không phải xác nhận cơ cấu in sẵn sàng.
+`usb_responsive` là liveness USB, không phải xác nhận cơ cấu in sẵn sàng.
+Trước bản thử 2026122001 lấy từ GET_DEVICE_ID. Từ bản thử này, giao dịch
+bulk CAPT thành công cũng cập nhật liveness; không xen GET_DEVICE_ID vào
+phiên CAPT đang có owner. CAPT fresh, lỗi và counter vẫn có tuổi riêng.
+`printer.capt_transport.requested_bytes` và `actual_bytes` (nếu có) là
+kích thước yêu cầu/số byte SDK báo ở transfer thất bại gần nhất, chỉ dùng
+chẩn đoán. Không dùng chúng để suy ra tờ đã in hoặc tự gửi lại raster.
+Từ bản chẩn đoán 2026122002, `cloud.engine_failure` giữ bước engine thất
+bại gần nhất kể cả khi job đã chạy tiếp: `sequence`, `job_id`, `stage`,
+`side`, `source_page`, `band`, `offset`, `expected_counter`, `opcode`,
+`error`, `reply_code`, `decoded`, `started`, `exiting`, `completed`.
+`sequence=0` là chưa có bản ghi; `reply_code=null` là không biết phản hồi.
+Đây là dữ liệu lịch sử, không được làm trạm đang rảnh nhảy sang lỗi hoặc
+ghi đè trạng thái hiện tại. Giữ nguyên field chưa biết khi lưu heartbeat;
+không suy tổng số tờ phế từ counter hoàn tất.
 
 `capt.frame_hex` là toàn bộ frame A0A8 quan sát gần nhất, gồm header little-endian
 opcode/length 4 byte; `age_ms` là tuổi mẫu. Idle cloud có truy vấn A0A8 khi chiếm USB

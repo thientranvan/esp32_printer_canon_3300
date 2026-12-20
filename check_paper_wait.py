@@ -9,7 +9,7 @@ harness=r'''
 #include <cstring>
 #include <cstdio>
 static unsigned now=1,cloudFaultTime=0,clears=0,waits=0;
-static bool cloudTracking=true,cancel=false;static int paper=0;
+static bool cloudTracking=true,cloudCompletingDuplex=false,cancel=false,physicalPaperRequest=false;static int paper=0;
 static struct {bool value=false;bool load(){return value;}} ippBusy;
 static uint8_t cloudBuffer[64];static int cloudLock=0,jobLock=0;
 #define portENTER_CRITICAL(x) (void)(x)
@@ -27,7 +27,7 @@ static bool cloudPollPaper(){return true;}
 static int captPaperPresent(unsigned n){assert(n==1);return paper;}
 namespace Prepared {static unsigned u16(const uint8_t*p){return CaptStatus::word(p);}}
 static bool cloudCommand(unsigned op){
- if(op==0xA0A8){memset(cloudBuffer,0,sizeof(cloudBuffer));cloudBuffer[2]=60;cloudBuffer[24]=2;}
+ if(op==0xA0A8){memset(cloudBuffer,0,sizeof(cloudBuffer));cloudBuffer[2]=60;cloudBuffer[24]=2;if(physicalPaperRequest){cloudBuffer[13]=0x40;if(paper==1)physicalPaperRequest=false;}}
  else {++clears;assert(paper==1);}
  return true;
 }
@@ -39,8 +39,16 @@ main=r'''
 int main(){unsigned counters[4];
  assert(cloudCounters(counters));assert(waits>300&&cloudFaultTime>=65000&&clears==0&&counters[3]==2);
  assert(!strcmp(currentJob.state,"printing"));
- cancel=true;paper=0;assert(!cloudCounters(counters)&&clears==0);
- puts("PASS: empty cassette waits beyond page timeout without clearing/replay; refill resumes same session; cancel remains available");
+ // The last sheet has left the now-empty cassette. Its reverse side must
+ // still receive raster, without clearing errors or waiting for more paper.
+ cloudCompletingDuplex=true;paper=0;unsigned before=waits;
+ assert(cloudCounters(counters)&&waits==before&&clears==0);
+ // Unknown source status or a real engine paper request never gets bypassed.
+ paper=-1;assert(cloudCounters(counters)&&waits>before);before=waits;
+ paper=0;physicalPaperRequest=true;assert(cloudCounters(counters)&&waits>before);before=waits;
+ cloudCompletingDuplex=false;paper=0;assert(cloudCounters(counters)&&waits>before);
+ cancel=true;paper=0;before=clears;assert(!cloudCounters(counters)&&clears==before);
+ puts("PASS: empty cassette waits/refills without replay; finish current duplex face, block next sheet/unknown sensor/real paper request; cancellation");
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:

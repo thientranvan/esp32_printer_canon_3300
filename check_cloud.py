@@ -22,14 +22,16 @@ harness = r'''
 using std::min;
 static unsigned decoded=0, started=0, exiting=0, submitted=0, completed=0, reservations=0, releases=0;
 static bool rejectPaper=false,processing=true;
-static bool cloudTracking=false,cloudPreflight=false;static PrintRecovery::Checkpoint cloudRecovery;
+static bool cloudTracking=false,cloudPreflight=false,cloudCompletingDuplex=false;static PrintRecovery::Checkpoint cloudRecovery;
 static uint8_t cloudBuffer[4096];
 static int cloudLock=0,jobLock=0;
 #define portENTER_CRITICAL(x) (void)(x)
 #define portEXIT_CRITICAL(x) (void)(x)
 static struct { unsigned submitted; } cloudView;
 static struct {char state[24];} currentJob;
-static bool cancelled=false,catchUp=false,failRead=false;
+static bool cancelled=false,catchUp=false,failRead=false,holdCompletion=false;
+static char failureStage[24]={};static unsigned failureSide=0,failurePage=0,failureBand=0,failureOffset=0,failureExpected=0,rasterCalls=0,rasterFailAt=0;
+static bool cloudPrintFailed(const char *stage,unsigned side,unsigned page,unsigned band=0,unsigned offset=0,unsigned expected=0){strncpy(failureStage,stage,23);failureSide=side;failurePage=page;failureBand=band;failureOffset=offset;failureExpected=expected;return false;}
 static unsigned waits=0,previousSessionWaits=0;
 static void cloudState(const char *,const char * = "",const char *reason = "") {if(!strcmp(reason,"previous_session"))++previousSessionWaits;}
 #define pdMS_TO_TICKS(x) (x)
@@ -47,7 +49,7 @@ static bool cloudWait(unsigned index,unsigned target,unsigned,bool=false){
  // permits reusing either slot; fake completion remains independently behind.
  if(index==2){assert(target<=submitted);exiting=target;return true;}
  if(index==0){assert(decoded==target);return true;}
- assert(index==3 && target<=submitted);completed=target;return true;
+ assert(index==3 && target<=submitted);if(holdCompletion&&target>completed)return false;completed=target;exiting=std::max(exiting,target);return true;
 }
 static bool cloudInfo(unsigned,unsigned,unsigned){return true;}
 static bool cloudCommand(unsigned op,const uint8_t *p=nullptr,size_t n=0,bool reply=true){
@@ -56,8 +58,8 @@ static bool cloudCommand(unsigned op,const uint8_t *p=nullptr,size_t n=0,bool re
  if(op==0xA2A0){++reservations;cloudPut16(cloudBuffer+2,8);cloudPut16(cloudBuffer+6,7);}
  if(op==0xE0A5)decoded=started=exiting=submitted=completed=0;
  if(op==0xE1A9){assert(n==8 && p[0]==2 && p[1]==1);if(rejectPaper)return false;}
- if(op==0xD0A9){assert(n==64 && !reply && decoded-completed<4 && decoded-exiting<2);flags.push_back(p[9]&6);}
- if(op==0xC0A0)assert(n && !reply);
+ if(op==0xD0A9){assert(n==64 && !reply && decoded-completed<2);flags.push_back(p[9]&6);}
+ if(op==0xC0A0){assert(n && !reply);if(++rasterCalls==rasterFailAt)return false;}
  if(op==0xC0A4)++decoded;
  if(op==0xE0A7){++submitted;started=submitted;assert(Prepared::u16(p)==submitted);}
  if(op==0xE0A9){assert(completed==submitted);++releases;}
@@ -76,10 +78,20 @@ int main(){
  decoded=started=submitted=completed=reservations=releases=0;rejectPaper=false;flags.clear();
  assert(cloudPrint(j,2));assert(decoded==1 && completed==1 && reservations==1 && releases==1);
  assert((flags==std::vector<int>{0}));assert(cloudView.submitted==3);
- // Long duplex job must overlap sheets while bounding unfinished work.
+ // Long duplex job keeps both faces available, but never admits a third
+ // unfinished impression even when started/page_out advance early.
  j.plan={{0,4},{1,2},{0,4},{1,2},{0,4},{1,2},{0,4},{1,2}};
  decoded=started=submitted=completed=reservations=releases=0;
- assert(cloudPrint(j));assert(decoded==8&&completed==8&&started==8&&exiting==6);
+ assert(cloudPrint(j));assert(decoded==8&&completed==8&&started==8&&exiting==8);
+ decoded=started=exiting=submitted=completed=reservations=releases=0;flags.clear();holdCompletion=true;
+ assert(!cloudPrint(j));assert(decoded==2&&submitted==2&&flags.size()==2&&releases==0);
+ assert(!strcmp(failureStage,"pipeline_wait")&&failureSide==3&&failureExpected==1);
+ holdCompletion=false;decoded=started=exiting=submitted=completed=reservations=releases=0;
+ // A partial raster failure records its exact face/band/chunk and never retries.
+ rasterCalls=0;rasterFailAt=2;assert(!cloudPrint(j));
+ assert(!strcmp(failureStage,"raster")&&failureSide==1&&failurePage==1&&failureBand==1&&failureOffset==4092);
+ assert(rasterCalls==2&&decoded==0&&submitted==0&&releases==0);rasterFailAt=0;
+ decoded=started=exiting=submitted=completed=reservations=releases=0;
  j.plan={{1,4},{0,2},{2,0}};
  // Old session drains without any USB disconnect: wait, then submit once.
  decoded=4;started=3;completed=2;submitted=reservations=releases=0;flags.clear();catchUp=true;
@@ -176,7 +188,7 @@ static uint8_t cloudBuffer[4096];static int cloudLock=0,jobLock=0;
 #define portEXIT_CRITICAL(x) (void)(x)
 #define pdMS_TO_TICKS(x) (x)
 static struct {unsigned completed;} cloudView;
-static PrintRecovery::Checkpoint cloudRecovery;static bool cloudTracking=true;
+static PrintRecovery::Checkpoint cloudRecovery;static bool cloudTracking=true,cloudCompletingDuplex=false;
 static struct {bool value=false;bool load(){return value;}} ippBusy;
 static uint32_t cloudFaultTime=0,tick=0;
 static uint32_t millis(){return tick;}

@@ -248,7 +248,7 @@ static void usbTask(void *) {
   unsigned scanIndex = 0;
   uint32_t lastHeartbeat = 0;
   while (true) {
-    error = usb_host_client_handle_events(client, pdMS_TO_TICKS(10));
+    error = usb_host_client_handle_events(client, pdMS_TO_TICKS(captInUse()?1:10));
     if (error != ESP_OK && error != ESP_ERR_TIMEOUT) {
       status.error = error;
       publishUSB(status);
@@ -285,7 +285,7 @@ static void usbTask(void *) {
       context.heartbeat = false;
       publishUSB(status);
     }
-    serviceCapt(context);
+    serviceCapt(context,status);
     if (context.gone && status.connected) {
       printerEpoch.fetch_add(1);
       status.connected = false;
@@ -296,7 +296,7 @@ static void usbTask(void *) {
     // ponytail: rely on SDK disconnect/re-enumeration, not forced root power cycles.
     // Power-off while SDK recycles a freed device aborts in root_port_recycle().
     // Add explicit recovery only with a serialized SDK lifecycle/state handshake.
-    if (!status.recovering && context.device && !context.gone && !context.probe &&
+    if (!captInUse() && !status.recovering && context.device && !context.gone && !context.probe &&
         !captCommand.transfer && captCommand.state.load()!=6 && uint32_t(millis() - lastHeartbeat) >= 3000) {
       lastHeartbeat = millis();
       status.heartbeatError = startHeartbeat(client, context);
@@ -376,7 +376,7 @@ static void usbTask(void *) {
       }
       publishUSB(status);
     }
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(captInUse()?1:10));
   }
 }
 
