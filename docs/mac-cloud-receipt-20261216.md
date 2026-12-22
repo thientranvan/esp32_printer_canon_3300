@@ -35,3 +35,16 @@ cloud khi LAN không có. Các kiểm thử fallback và LAN pending vẫn đạ
 Cần cập nhật backend root trên Mac một lần; script bảo trì kiểm tra cả
 Máy 1 và Máy 2. Không cần OTA ESP, không sửa server app/database. Chưa ghi
 nhận khôi phục live cho đến khi người dùng cài và đọc lại trạng thái.
+
+## Cập nhật 22/12/2026: receipt cancelled/failed
+
+Máy 3 bị disabled từ 22/12 06:42 vì receipt `client-1590a9f3…` (CUPS job 320,
+23/11): server trả `cancelled`, sha256 khớp; job 320 chỉ còn trong lịch sử CUPS.
+Người dùng đổi tên tay sang `cloud-cancelled-320.json`, `cupsenable`; queue idle.
+
+Monitor nay tự xử lý trường hợp này: GET đúng identity/hash, state `cancelled`
+hoặc `failed`, và `lpstat -W not-completed -o QUEUE` không còn spool job của
+receipt thì đổi tên sang `cloud-<state>-<spool>.json` (không xóa, không gửi lại,
+không ghi là completed) rồi resume queue. `uncertain`, chưa kết thúc, 404/auth/
+network error, hoặc spool job còn trong CUPS: giữ receipt. Đường in (backend
+CUPS) không đổi; GET đối soát tối đa mỗi 30 giây.

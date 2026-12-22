@@ -57,7 +57,7 @@ uri="esp32capt://$host:9100/$id"
 printf 'Station: %s / %s / %s\n' "$name" "$id" "$host"
 driver_filter=/Library/Printers/Canon/CUPSCAPT2/Bins/capdftopdl
 driver_ppd=/Library/Printers/PPDs/Contents/Resources/CNMC2LBP3300AUK.ppd.gz
-backend_sha=385f8bfe78ff90ec87e376365271e20dded3b83a7dd83fc58dcd8299d2789f6c
+backend_sha=32eb74ea76bf5ad1c3a438b84be908afb2247ee8ef39764a26121f12cc1c88f0
 backend_url=https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/01f74ae3c459d31562801f60d4b9a9550ba77b67/mac_backend.pl
 jobs=$(/usr/bin/lpstat -W not-completed -o 2>/dev/null | /usr/bin/grep -E '^(ESP32_esp32|Canon_LBP3300_ESP32)-' || true)
 if [ -n "$jobs" ] || [ -e "$cache_dir/pending.txt" ] || [ -e "$cache_dir/cloud-job.json" ] || [ -e "$legacy_cache_dir/pending.txt" ] || [ -e "$legacy_cache_dir/cloud-job.json" ]; then
@@ -182,7 +182,7 @@ EOF
 echo "Installed: $name ($host). Select A4, Cassette 1. Duplex: Canon Print Style / Binding Location; layout/orientation: application print dialog."
 # Desktop monitor runs as the logged-in user, never as the CUPS/root daemon.
 status_script="$source_dir/installers/esp32-printer-status-mac.js"
-status_sha=dce98e3c0f75bd6f3c3be9c090abfa3ba19f1cba03acf38b6bb5479397f1ba26
+status_sha=c413f2cbd573c6555ac8b21af5edd6caba444fc3947e451edb284ec06777379f
 if [ ! -f "$status_script" ]; then
   status_script="$work/esp32-printer-status-mac.js"
   /usr/bin/curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 \
@@ -228,8 +228,10 @@ if [ "$console_uid" -ne 0 ]; then
   console_user=$(/usr/bin/stat -f %Su /dev/console)
   console_dir=$(/usr/bin/dscl . -read "/Users/$console_user" NFSHomeDirectory | /usr/bin/sed 's/^NFSHomeDirectory: //')
   if [ -n "$console_dir" ] && [ "$console_dir" != / ]; then
-    /bin/rm -f "$console_dir/Library/LaunchAgents/$window_label.plist"
+    # Very old installs also ran a per-user copy of the root monitor; it duplicated polling.
+    /bin/rm -f "$console_dir/Library/LaunchAgents/$window_label.plist" "$console_dir/Library/LaunchAgents/$label.plist"
   fi
+  /bin/launchctl bootout "gui/$console_uid/$label" 2>/dev/null || true
   /bin/launchctl bootout "gui/$console_uid/$window_label" 2>/dev/null || true
   /bin/launchctl asuser "$console_uid" /usr/bin/sudo -u "#$console_uid" /bin/launchctl bootstrap "gui/$console_uid" "$window_plist"
 fi
@@ -237,7 +239,7 @@ echo 'Native status window installed; opens for print jobs, stays closed at logi
 
 # Shared user watcher survives Cmd+Q without keeping any status app alive.
 watcher="$source_dir/mac_status_watch.pl"
-watcher_sha=bff2f6e72285f07885aaef348fbd7495b2c9a150fe7bc6b5ac77b1f0407f1fbb
+watcher_sha=8ec5b1dcfab2211706c198daa23e387f7f401562491463cd5445104b443f22e9
 if [ ! -f "$watcher" ]; then
   watcher="$work/mac_status_watch.pl"
   /usr/bin/curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 \

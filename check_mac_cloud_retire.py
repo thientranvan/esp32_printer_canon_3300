@@ -33,10 +33,19 @@ die 'No GET validation' unless @calls;
 receipt();recover_stopped_queue(undef,'ESP32_esp3298c377a136b0',0);
 die 'Cloud cleanup required LAN' if -e "$cache/cloud-job.json";
 print "PASS: completed cloud receipt validated by GET identity/hash, no PUT/replay; unfinished/404/mismatches retain receipt; new job prefers LAN\n";
+my $q='ESP32_esp3298c377a136b0';sub jobs {open(my $f,'>',"$cache/jobs") or die $!;print $f $_[0];close($f);}
+for my $state(qw(cancelled failed)){
+ $response->{state}=$state;receipt();jobs("$q-400 tvt 1 Mon\n");
+ die "Retired $state receipt while CUPS job active" if finish_completed_cloud($q);
+ $fail=1;jobs('');die 'Retired on HTTP error' if finish_completed_cloud($q);$fail=0;
+ die "Ended $state receipt kept" unless finish_completed_cloud($q) && -e "$cache/cloud-$state-400.json" && !-e "$cache/cloud-job.json";
+}
+$response->{state}='uncertain';receipt();die 'Retired uncertain receipt' if finish_completed_cloud($q);
+print "PASS: server cancelled/failed receipt archived only after its CUPS job ended; uncertain/HTTP error retained\n";
 '''
 with tempfile.TemporaryDirectory() as folder:
     root=Path(folder);calls=root/'resumed';lpstat=root/'lpstat';enable=root/'cupsenable'
-    lpstat.write_text('#!/bin/sh\necho "disabled - Unresolved different cloud job; inspect cloud-job.json"\n');lpstat.chmod(0o700)
+    lpstat.write_text('#!/bin/sh\ncase "$*" in *not-completed*) cat "'+str(root/'jobs')+'" ;; *) echo "disabled - Unresolved different cloud job; inspect cloud-job.json" ;; esac\n');lpstat.chmod(0o700)
     enable.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "'+str(calls)+'"\n');enable.chmod(0o700)
     program=source.replace('/usr/bin/lpstat',str(lpstat)).replace('/usr/sbin/cupsenable',str(enable))
     script=Path(folder,'check.pl');script.write_text(program+test)

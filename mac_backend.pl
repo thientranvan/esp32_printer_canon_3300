@@ -121,18 +121,29 @@ sub cloud_was_selected {
     return 0 unless ($r->{spool_id}//'') eq $ARGV[0];
     my ($id)=cloud_identity($pages,$copies,$duplex,$collate);return ($r->{id}//'') eq $id;
 }
+# $queue (monitor only): also archive server-cancelled/failed receipts once CUPS no
+# longer holds that spool job, so nothing can retry it over LAN. Uncertain stays.
 sub finish_completed_cloud {
-    my $receipt="$cache/cloud-job.json";return 0 unless -f $receipt && -s $receipt<=4096;
+    my ($queue)=@_;my $receipt="$cache/cloud-job.json";return 0 unless -f $receipt && -s $receipt<=4096;
     require JSON::PP;my $done=eval {
         open(my $f,'<',$receipt) or die 'receipt';my $r=JSON::PP::decode_json(do{local $/;<$f>});close($f);
         die 'identity' unless ref($r) eq 'HASH' && ($r->{id}//'')=~/\Aclient-[0-9a-f]{48}\z/ && ($r->{sha256}//'')=~/\A[0-9a-f]{64}\z/;
         my $c=cloud_config();die 'config' unless $c;
         my $v=cloud_request($c,'GET',"jobs/$r->{id}",undef,undef,undef,1);
         die 'mismatch' unless ($v->{schema}//0)==1 && ($v->{station_id}//'') eq $stationId && ($v->{client_job_id}//'') eq $r->{id} && ($v->{sha256}//'') eq $r->{sha256};
-        die 'unfinished' unless ($v->{state}//'') eq 'completed';
+        my $state=$v->{state}//'';
+        if($queue && ($state eq 'cancelled' || $state eq 'failed') && ($r->{spool_id}//'')=~/\A[0-9]+\z/){
+          local $ENV{LC_ALL}='C';
+          open(my $p,'-|','/usr/bin/lpstat','-W','not-completed','-o',$queue) or die 'cups';
+          my $jobs=do{local $/;<$p>}//'';close($p) or die 'cups';
+          die 'spool job active' if $jobs=~/^\Q$queue\E-$r->{spool_id}\s/m;
+          rename($receipt,"$cache/cloud-$state-$r->{spool_id}.json") or die 'archive';
+          print STDERR "INFO: Archived $state cloud receipt $r->{id} (CUPS job $r->{spool_id} ended); not resent\n";return 1;
+        }
+        die 'unfinished' unless $state eq 'completed';
         rename($receipt,"$cache/cloud-completed.json") or die 'archive';1;
     };
-    return $done?1:0; # Unknown/failed/404/auth errors retain the upload receipt.
+    return $done?1:0; # Unknown/uncertain/404/auth errors retain the upload receipt.
 }
 sub cloud_print {
     my ($c,$pages,$copies,$duplex,$collate,$raw)=@_;
@@ -377,7 +388,7 @@ sub recover_stopped_queue {
     my $text=do{local $/;<$p>}//'';my $ok=close($p);
     return unless $ok && $text=~/\bdisabled\b/;
     my $cleaned=$text=~/Previous result uncertain; inspect pending\.txt/ ? ($local && retire_pending($s)) :
-        $text=~/Unresolved different cloud job; inspect cloud-job\.json/ ? finish_completed_cloud() : 0;
+        $text=~/Unresolved different cloud job; inspect cloud-job\.json/ ? finish_completed_cloud($queue) : 0;
     return unless $cleaned;
     # Resume only our uncertainty stop after cleanup, never an operator pause.
     system('/usr/sbin/cupsenable',$queue)==0 or warn "Cannot resume cleaned local queue\n";
@@ -492,6 +503,7 @@ sub monitor {
       !grep({$_>255} split /\./,$host) && $queue =~ /\A(?:ESP32_esp32[0-9a-f]{12}|Canon_LBP3300_ESP32)\z/;
     require JSON::PP;require File::Temp;
     my ($file,$path)=File::Temp::tempfile('esp-status-XXXX',TMPDIR=>1,UNLINK=>1);close($file);
+    my $nextRecover=0;
     while(1){
       my ($state,$local);
       eval {
@@ -515,8 +527,11 @@ sub monitor {
       }
       # Read-only monitor: CUPS-Add-Modify-Printer can stop/restart active backends.
       # The submitting backend owns CUPS STATE/ATTR updates; the status app reads this cache.
-      recover_stopped_queue($state,$queue,$local?1:0);
-      last if $once;sleep 3;
+      # LAN receipts recover every loop; a stuck cloud receipt GETs at most every 30 s.
+      if(-e $pending || time>=$nextRecover){recover_stopped_queue($state,$queue,$local?1:0);$nextRecover=time+30;}
+      last if $once;
+      # The status app reads LAN itself; the cache matters only for pending work or cloud fallback.
+      sleep(($local && !-e $pending && !-e "$cache/cloud-job.json") ? 15 : 3);
     }
 }
 sub main {

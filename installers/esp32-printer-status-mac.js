@@ -158,7 +158,8 @@ function run(argv) {
                     var index=rows.map(function(j){return j.id;}).indexOf(selectedId);
                     if(index>=0)table.selectRowIndexesByExtendingSelection($.NSIndexSet.indexSetWithIndex(index),false);
                 }
-                if(Date.now()>=nextPoll && !request && !spool && !activeOnly) {
+                // Hidden with no Mac job: poll nothing; the shared watcher reopens on the next job.
+                if(Date.now()>=nextPoll && !request && !spool && !activeOnly && (window.isVisible || rows.length)) {
                     request=task('/usr/bin/curl',['--silent','--fail','--noproxy','*','--connect-timeout','1','--max-time','2','--max-filesize','16384','http://'+host+'/printer/status']);
                     spool=task('/usr/bin/lpstat',['-W','all','-o',queue]);nextPoll=Date.now()+1000;
                 }

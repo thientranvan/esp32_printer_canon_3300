@@ -310,12 +310,22 @@ Cửa sổ dùng applet stay-open và vòng lặp macOS; `run()` trả về, gi�
 
 ### Mac: đóng cửa sổ và mở lại sau Quit
 
-Command+W hoặc nút Ẩn cửa sổ chỉ đóng/ẩn giao diện; ứng dụng vẫn theo dõi trạng thái.
+Command+W hoặc nút Ẩn cửa sổ chỉ đóng/ẩn giao diện; app ẩn chỉ poll khi còn job CUPS chưa xong (để bật lại khi lỗi), hết job thì ngừng poll.
 Command+Q thoát ứng dụng bình thường, không cản shutdown/reboot. Một LaunchAgent nền dùng chung (`com.esp32printer.status-watcher`) theo dõi
 lệnh CUPS mới và mở lại app đúng station ID trong phiên GUI người dùng.
 Không gọi GUI từ CUPS/root; không ép app chạy lại ngay sau Quit. Watcher không
 gửi dữ liệu lên server, không giữ USB, không gửi lệnh in hoặc điều khiển hàng đợi. Cần cài lại bộ cài Mac để nhận
 cả bản UI và CUPS backend mới. Không thay đổi firmware ESP cho sửa đổi này.
+
+Tải nền 22/12/2026 (đo ~5 process/giây khi rảnh, cupsd/opendirectoryd bận theo):
+watcher từng gọi `lpstat -p` + `lpstat -W all -o` (457 job lịch sử) mỗi 0,5 giây.
+Nay watcher chỉ `stat()` mtime `/private/var/spool/cups` (Get-Jobs không ghi thư
+mục này; nộp/đổi trạng thái/xóa job thì có), gọi `lpstat` khi mtime đổi, lưới an
+toàn 60 giây; so job ID toàn cục nên không cần `lpstat -p`. Monitor root rảnh và
+LAN tốt poll 15 giây (3 giây khi có pending.txt, cloud-job.json hoặc LAN lỗi để
+cache cloud cho app còn mới); GET đối soát cloud receipt tối đa mỗi 30 giây. Bộ
+cài gỡ LaunchAgent monitor per-user cũ `~/Library/LaunchAgents/com.esp32printer.status.<id>.plist`.
+Đo trên Mac: watcher 1 lần `lpstat`/6 giây (trước 24). Cần cài lại bộ cài Mac.
 
 Kiểm thử 27/10/2026: sau khi Quit, tạo một job CUPS ở trạng thái hold cho Máy 2;
 cửa sổ tự mở lại. Đã hủy riêng job thử khi vẫn giữ, không gửi dữ liệu tới máy in.
