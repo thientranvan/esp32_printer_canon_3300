@@ -58,7 +58,7 @@ printf 'Station: %s / %s / %s\n' "$name" "$id" "$host"
 driver_filter=/Library/Printers/Canon/CUPSCAPT2/Bins/capdftopdl
 driver_ppd=/Library/Printers/PPDs/Contents/Resources/CNMC2LBP3300AUK.ppd.gz
 backend_sha=32eb74ea76bf5ad1c3a438b84be908afb2247ee8ef39764a26121f12cc1c88f0
-backend_url=https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/01f74ae3c459d31562801f60d4b9a9550ba77b67/mac_backend.pl
+backend_url=https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/64bfdda1888fb39416cf72b8959a81fce402d470/mac_backend.pl
 jobs=$(/usr/bin/lpstat -W not-completed -o 2>/dev/null | /usr/bin/grep -E '^(ESP32_esp32|Canon_LBP3300_ESP32)-' || true)
 if [ -n "$jobs" ] || [ -e "$cache_dir/pending.txt" ] || [ -e "$cache_dir/cloud-job.json" ] || [ -e "$legacy_cache_dir/pending.txt" ] || [ -e "$legacy_cache_dir/cloud-job.json" ]; then
   echo 'Resolve existing/uncertain print jobs before installing; no jobs were deleted.' >&2
@@ -186,7 +186,7 @@ status_sha=c413f2cbd573c6555ac8b21af5edd6caba444fc3947e451edb284ec06777379f
 if [ ! -f "$status_script" ]; then
   status_script="$work/esp32-printer-status-mac.js"
   /usr/bin/curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 \
-    https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/87fc2f61304aad202da5ddaa954271d18c0a5d40/installers/esp32-printer-status-mac.js -o "$status_script"
+    https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/64bfdda1888fb39416cf72b8959a81fce402d470/installers/esp32-printer-status-mac.js -o "$status_script"
 fi
 [ "$(/usr/bin/shasum -a 256 "$status_script" | /usr/bin/cut -d' ' -f1)" = "$status_sha" ] || { echo 'Status monitor checksum mismatch.' >&2; exit 1; }
 /usr/bin/install -m 644 "$status_script" "$target_dir/status-mac.js"
@@ -243,7 +243,7 @@ watcher_sha=8ec5b1dcfab2211706c198daa23e387f7f401562491463cd5445104b443f22e9
 if [ ! -f "$watcher" ]; then
   watcher="$work/mac_status_watch.pl"
   /usr/bin/curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 \
-    https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/d8c1d6b994b0459a2c3155942c0fb1f04c6f3873/mac_status_watch.pl -o "$watcher"
+    https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/64bfdda1888fb39416cf72b8959a81fce402d470/mac_status_watch.pl -o "$watcher"
 fi
 [ "$(/usr/bin/shasum -a 256 "$watcher" | /usr/bin/cut -d' ' -f1)" = "$watcher_sha" ] || { echo 'Status watcher checksum mismatch.' >&2; exit 1; }
 /usr/bin/perl "$watcher" --self-test
