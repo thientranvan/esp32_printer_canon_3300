@@ -66,3 +66,23 @@ Lệnh LAN mới một mặt đạt counter `1/1/1/1`, job completed, không t�
 máy in hoặc ESP giữa hai lệnh. COM tiếp tục báo STATION PASS.
 Đây là xác nhận giao thức và counter; giấy thực tế chờ người dùng xác nhận.
 Cloud dùng cùng hàm cleanup, đã kiểm thử logic; lượt phần cứng này là LAN.
+
+## Cập nhật 26/12/2026: tự dọn phiên khi `printer_cancel=unverified`
+
+Ca Máy 2: job đã `cancelled`, `printer_cancel=unverified`, `request` rỗng,
+cloud idle, máy in tắt. Không còn đường nào thử dọn lại, nên `needsCleanup()`
+chặn claim cloud, IPP, LAN và `firmwareIdle()` chặn OTA tới khi reboot.
+
+- Job đã kết thúc (`cancelled`/`failed`/`resolved`, không còn request) mà phiên
+  chưa xác minh sạch: task trạng thái thử lại mỗi 15 giây khi máy in
+  connected và responsive, không recovering, không có lỗi, không có tờ đang chạy
+  (started==completed). Xin reservation mới; nếu reservation cũ còn sống (0x87)
+  thì dùng ID cũ cùng epoch. Chỉ chạy Discard/release (`cancelCapt`), không gửi
+  raster, không in lại. Thành công mới đổi sang `cleared`; thất bại vẫn
+  `unverified` và vẫn chặn job mới.
+- OTA không còn bị `unverified` chặn. Trước khi giữ quyền flash, nghĩa vụ dọn
+  được ghi NVS `print-capt/cleanup`; ghi lỗi thì hoãn OTA. Sau reboot, job
+  `capt-cleanup` (cancelled, unverified) được khôi phục trước LAN/IPP/cloud, nên
+  vẫn chặn raster tới khi dọn xong; dọn xong mới xóa NVS.
+- `python3 check_capt_cancel.py` có ca này; `check_firmware_update.py` kiểm OTA.
+  Chưa chạy trên phần cứng.

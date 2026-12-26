@@ -327,6 +327,21 @@ static bool cancelCapt(uint32_t owner,bool report) {
   if(report&&currentJob.matches(j.id))strcpy(currentJob.printerCancel,ok?(j.printerSession?"cleared":"not_started"):"unverified");
   portEXIT_CRITICAL(&jobLock);return ok;
 }
+// An ended job with an unverified CAPT session holds claims, IPP and LAN until
+// a verified Discard. Retry on a fault-free engine with no sheet in the path.
+static bool captRetryCleanup(uint32_t owner) {
+  auto j=jobSnapshot();auto u=readUSB();uint8_t b[80];
+  if(!j.cleanupPending()||!u.connected||!u.responsive||u.recovering)return false;
+  auto command=[&](unsigned op,const uint8_t *p=nullptr,size_t n=0){return captExchange(b,sizeof(b),owner,op,p,n);};
+  if(!command(0xA0A8)||Prepared::u16(b+2)<40)return false;
+  auto f=CaptStatus::decode(b);if(f.service||f.jam||f.cover||f.paper||f.started!=f.completed)return false;
+  // A live old reservation rejects this one (0x87); cancelCapt then uses the old ID.
+  uint8_t reservation[8]={0,0,30};
+  if(command(0xA3A2)&&command(0xA2A0,reservation,8)&&Prepared::u16(b+2)==8)jobPrinterSession(Prepared::u16(b+6));
+  bool ok=jobSnapshot().printerSession&&cancelCapt(owner);
+  if(ok&&j.deleteAfterStop)jobCommand(j.id,"delete");
+  return ok;
+}
 // The LAN sender retains raster; recover its disconnected session only from confirmed whole sheets.
 static bool lanResetInterruptedSession(uint32_t owner,PrintRecovery::Checkpoint &checkpoint){
  auto j=jobSnapshot();auto usb=readUSB();
@@ -683,10 +698,25 @@ static void cloudTask(void *) {
     vTaskDelay(pdMS_TO_TICKS(500));
   }
 }
+// OTA may reboot with an ended job's CAPT session unverified; carry that duty
+// across reboots until a verified cleanup clears it.
+static bool captCleanupCarry(bool needed) {
+  Preferences p;bool ok=p.begin("print-capt",false)&&(needed?p.putBool("cleanup",true):!p.isKey("cleanup")||p.remove("cleanup"));
+  p.end();return ok||!needed;
+}
+// Boot, before LAN/IPP/cloud start: restore the duty as an ended, unverified job.
+static void captCleanupRestore() {
+  Preferences p;if(!p.begin("print-capt",false))return;
+  if(p.getBool("cleanup",false)){
+    jobBegin("capt-cleanup","lan",true);jobFinish("cancelled");
+    portENTER_CRITICAL(&jobLock);strcpy(currentJob.printerCancel,"unverified");portEXIT_CRITICAL(&jobLock);
+  }
+  p.end();
+}
 static std::atomic<bool> discardOrphanRequested{false};
 static constexpr uint32_t CaptStatusOwner=0xFFFFFFFD;
 static void captStatusTask(void *) {
-  uint8_t buffer[134];unsigned previous=~0U;CaptRecovery::Retry repairRetry;
+  uint8_t buffer[134];unsigned previous=~0U;CaptRecovery::Retry repairRetry;uint32_t cleanupAt=millis()-15000;
   while(true){
     if(readUSB().responsive && claimCapt(CaptStatusOwner)){
       if(discardOrphanRequested.load()){
@@ -704,6 +734,9 @@ static void captStatusTask(void *) {
       auto pending=jobSnapshot();
       if(!pending.active&&pending.stopping()&&(!strcmp(pending.source,"lan")||!strcmp(pending.state,"cancelled")||!strcmp(pending.state,"failed"))){
         bool cleared=cancelCapt(CaptStatusOwner);jobFinish("cancelled");if(cleared&&pending.deleteAfterStop)jobCommand(pending.id,"delete");
+      }
+      if(!cloudBusy()&&!cloudClaiming.load()&&!captTCPState.load()&&uint32_t(millis()-cleanupAt)>=15000&&jobSnapshot().cleanupPending()){
+        cleanupAt=millis();if(captRetryCleanup(CaptStatusOwner)){captCleanupCarry(false);Serial.println("CAPT cleanup verified for ended job; no data resent");}
       }
       bool statusOK=captExchange(buffer,sizeof(buffer),CaptStatusOwner,0xA0A8) && CaptStatus::word(buffer+2)>=40;
       if(statusOK){

@@ -51,7 +51,9 @@ prefix+=r'''
 static bool healthy=true,busy=false;
 static std::atomic<bool> firmwareCheckPending{false},cloudClaiming{false},cloudNeedsInspection{false};
 static std::atomic<int> captTCPState{0};
-static struct {bool active=false;char state[24]={},printerCancel[24]={};} job;
+static struct {bool active=false;char state[24]={},printerCancel[24]={};bool needsCleanup() const {return !strcmp(printerCancel,"unverified");}} job;
+static bool carried=false,carryFails=false;
+static bool captCleanupCarry(bool needed){if(needed&&carryFails)return false;carried=needed;return true;}
 static struct {char job[65]={};} cloud;
 static auto jobSnapshot()->decltype(job){return job;}
 static auto cloudSnapshot()->decltype(cloud){return cloud;}
@@ -68,7 +70,10 @@ int main(){
  assert(!firmwareReserve()&&owner==CaptFirmwareOwner);firmwareRelease();assert(!owner&&!firmwareCheckPending);
  job.active=true;assert(!firmwareReserve()&&!owner&&!firmwareCheckPending);job.active=false;
  strcpy(job.state,"uncertain");assert(!firmwareReserve());job.state[0]=0;
- strcpy(job.printerCancel,"unverified");assert(!firmwareReserve());job.printerCancel[0]=0;
+ // Ended job, CAPT cleanup unverified: OTA proceeds only once the duty is saved for the next boot.
+ strcpy(job.state,"cancelled");strcpy(job.printerCancel,"unverified");assert(firmwareReserve()&&carried&&owner==CaptFirmwareOwner);
+ firmwareRelease();assert(carried&&!owner);carryFails=true;assert(!firmwareReserve()&&!owner&&!firmwareCheckPending);carryFails=false;
+ job.printerCancel[0]=0;job.state[0]=0;assert(firmwareReserve()&&!carried);firmwareRelease();assert(!carried);
  cloudClaiming=true;assert(!firmwareReserve());cloudClaiming=false;
  cloudNeedsInspection=true;assert(!firmwareReserve());cloudNeedsInspection=false;
  captTCPState=1;assert(!firmwareReserve());captTCPState=0;

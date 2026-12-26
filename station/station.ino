@@ -455,7 +455,7 @@ void setup() {
   MDNS.addService("http", "tcp", 80);
   MDNS.addService("pdl-datastream", "tcp", 9100);
   MDNS.addServiceTxt("pdl-datastream", "tcp", "ty", "Canon LBP3300 CAPT");
-  startCaptTCP();
+  captCleanupRestore();startCaptTCP();
   server.on("/", HTTP_GET, home);
   const char *enrollHeaders[]={"Origin","X-ESP32-Enrollment"};server.collectHeaders(enrollHeaders,2);
   server.on("/setup/enroll",HTTP_POST,enrollClient);

@@ -61,19 +61,18 @@ static bool firmwareDownload(unsigned bytes,const char *expected){
 static bool firmwareIdle(){
   auto j=jobSnapshot();auto c=cloudSnapshot();
   return !cloudBusy()&&!cloudClaiming.load()&&!captTCPState.load()&&!cloudNeedsInspection.load()&&
-    !j.active&&strcmp(j.state,"uncertain")&&strcmp(j.state,"waiting_printer")&&strcmp(j.state,"paused")&&
-    strcmp(j.printerCancel,"unverified")&&!c.job[0];
+    !j.active&&strcmp(j.state,"uncertain")&&strcmp(j.state,"waiting_printer")&&strcmp(j.state,"paused")&&!c.job[0];
 }
 static bool firmwareReserve(){
   if(firmwareCheckPending.exchange(true))return false;
   if(!claimCapt(CaptFirmwareOwner)){firmwareCheckPending.store(false);return false;}
   int state=captCommand.state.load();
-  if(!firmwareIdle()||(state!=0&&state!=3)){
+  if(!firmwareIdle()||(state!=0&&state!=3)||!captCleanupCarry(jobSnapshot().needsCleanup())){
     releaseCapt(CaptFirmwareOwner);firmwareCheckPending.store(false);return false;
   }
   return true; // Keep owner through flash/reboot; no diagnostic or print transfer can enter.
 }
-static void firmwareRelease(){releaseCapt(CaptFirmwareOwner);firmwareCheckPending.store(false);}
+static void firmwareRelease(){captCleanupCarry(jobSnapshot().needsCleanup());releaseCapt(CaptFirmwareOwner);firmwareCheckPending.store(false);}
 static void firmwareUpdateTask(void*){
   uint32_t checkedAt=millis()-60000;bool clockRequested=false;
   while(true){

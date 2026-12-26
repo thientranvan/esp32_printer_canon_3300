@@ -15,6 +15,8 @@ struct Job {
  bool canPause() const {return canCancel()&&!unresolved()&&std::strcmp(state,"paused")&&std::strcmp(request,"pause_requested");}
  bool canResume() const {return canCancel()&&!unresolved()&&(waiting()||!std::strcmp(state,"paused")||!std::strcmp(request,"pause_requested"));}
  bool needsCleanup() const {return std::strcmp(state,"completed") && ((printerSession && std::strcmp(printerCancel,"cleared")) || !std::strcmp(printerCancel,"unverified"));}
+ // Ended, no request, session not verified clean: retry Discard only, never raster.
+ bool cleanupPending() const {return id[0]&&!active&&!request[0]&&!waiting()&&!unresolved()&&std::strcmp(state,"paused")&&needsCleanup();}
  bool canDelete() const {return id[0]&&!stopping()&&(!active||controllable);}
  void metadata(const char *name,const char *host,const char *platform){std::strncpy(title,name,128);title[128]=0;std::strncpy(client,host,96);client[96]=0;std::strncpy(os,platform,8);os[8]=0;}
  unsigned total=0, completed=0, completedSheets=0;bool automaticRecovery=false, deleteAfterStop=false; bool active=false, controllable=false;
