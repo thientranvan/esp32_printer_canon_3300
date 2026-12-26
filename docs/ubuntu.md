@@ -30,6 +30,10 @@ Máy in xuất hiện trong LibreOffice, Chrome và hộp thoại in chuẩn c�
 Mặc định A4, cassette 1, 600 dpi. CUPS xử lý bố cục nhiều trang trên một mặt và
 hướng giấy; backend xử lý copies/collate và hai mặt, cạnh dài/cạnh ngắn. Giới hạn
 42 mặt sau bố cục, PDF đầu vào 20 MiB, spool CAPT 20 MiB; chưa hỗ trợ khay/khổ khác.
+`number-up`, `page-ranges`: CUPS truyền trong argv[5], pdftopdf riêng của filter áp
+dụng (đo 26/12: PDF 17 trang, `number-up=2` ra 9 mặt). `page-ranges` đếm **mặt sau bố
+cục** (ngữ nghĩa CUPS): `-o number-up=2 -o page-ranges=1-6` là mặt 1–6 = trang gốc 1–12.
+cups-filters 1.28 chưa có `input-page-ranges`.
 Backend kiểm toàn bộ spool trước khi gửi lệnh; dừng queue khi lỗi. Marker
 `/var/cache/cups/esp32printer/<station-id>/pending.txt` ngăn tự in lại khi kết quả
 chưa rõ. Không tự xóa marker/resume sau lỗi: đối soát giấy và job trên ESP trước.
@@ -59,6 +63,12 @@ dùng xác nhận giấy đúng cạnh dài bằng cách tạm: xoay 180° trang
 DuplexNoTumble. Filter nay tự làm: cạnh dài xoay 180° mặt chẵn sau bố cục (mặt sau,
 backend/trạm ghép cặp 1–2, 3–4… cho mọi bản/collate); cạnh ngắn không xoay. Bản filter
 này chưa được in giấy nghiệm thu.
+
+26/12/2026, Máy 2 job cloud 35 (DuplexTumble, đầu tiên từ Ubuntu): filter đặt bit 0x08
+byte 9 D0A0 cho cạnh ngắn, trạm chép bit vào byte cuối E1A9 (`station/cloud_print.h`);
+máy in trả `00 10` thay vì `00 01` (cassette 1) ở mọi lần thử lại (engine_failure seq 86),
+trạm đứng `session_interrupted`. Các job NoTumble trước đó (bit = 0) đều in. Filter nay
+không đặt bit 0x08 nữa; cạnh ngắn chỉ khác cạnh dài ở chỗ không xoay mặt sau.
 
 Bubblewrap phải chạy được với tài khoản CUPS; sandbox lỗi thì render thất bại,
 không có fallback bỏ sandbox hoặc tự đổi cấu hình kernel. Cài thật 25/12/2026:

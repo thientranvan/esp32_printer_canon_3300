@@ -66,16 +66,18 @@ def stream(source, mode=''):
             compressed=subprocess.run([str(Path(__file__).resolve().parent/'capt-compress')],
                 input=pbm((folder/'page.pbm').read_bytes()),stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                 check=True,timeout=120,preexec_fn=limits).stdout
-            output+=page_stream(compressed,mode=='short')
+            output+=page_stream(compressed)
             output+=packet(3) if page==count else packet(2)
             if len(output)>20*1024*1024:raise ValueError('CAPT exceeds 20 MiB')
         return output
 
 
-def page_stream(compressed,short_edge):
+# No D0A0 byte 9 bit 0x08 for short edge: it never changed paper direction
+# (25/12) and the station copies it into E1A9, which then answered 00 10, not
+# cassette 1, for every retry of Máy 2 job 35 (26/12).
+def page_stream(compressed):
     if len(compressed)<12:raise ValueError('Truncated compressed data')
     params=bytearray.fromhex('a0d02c000000942a020000000000000000110400010102000000780078005002761a6013661b000001000000')
-    if short_edge:params[9]|=8
     output=params+packet(0xD0A4,compressed[:8])+packet(0xD0A1)
     count=struct.unpack_from('<I',compressed,8)[0];pos=12
     if not 1<=count<=4096:raise ValueError('Invalid band count')

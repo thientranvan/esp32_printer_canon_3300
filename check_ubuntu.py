@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -31,6 +32,19 @@ for opts in ('PageSize=Letter','Duplex=bad','sides=bad'):
  try:renderer.options(opts)
  except ValueError:pass
  else:raise AssertionError(opts)
+# Small valid PDF, page i reads "PAGE i", generated without external dependencies.
+def text_pdf(count):
+ objects=[b'<< /Type /Catalog /Pages 2 0 R >>',b'<< /Type /Pages /Kids ['+b' '.join(b'%d 0 R'%(4+2*i) for i in range(count))+b'] /Count %d >>'%count,
+          b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+ for i in range(count):
+  content=b'BT /F1 24 Tf 72 720 Td (PAGE %d) Tj ET'%(i+1)
+  objects+=[b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.276 841.89] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>'%(5+2*i),
+            b'<< /Length %d >>\nstream\n'%len(content)+content+b'\nendstream']
+ data=bytearray(b'%PDF-1.4\n');offsets=[]
+ for i,obj in enumerate(objects,1):offsets.append(len(data));data+=b'%d 0 obj\n'%i+obj+b'\nendobj\n'
+ xref=len(data);data+=b'xref\n0 %d\n0000000000 65535 f \n'%(len(objects)+1)
+ for offset in offsets:data+=b'%010d 00000 n \n'%offset
+ return bytes(data+b'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n'%(len(objects)+1,xref))
 backend=installer.linux_backend((ROOT/'mac_backend.pl').read_text())
 assert "client_os=>'linux'" in backend and "'/var/lib/esp32printer'" in backend
 # Real migration: keep identity/receipt, refuse unresolved state, never overwrite target.
@@ -78,10 +92,10 @@ with tempfile.TemporaryDirectory() as tmp:
  finally:installer.run,installer.shutil.which=run,which
 
 compressed=bytes(8)+struct.pack('<II',1,3)+b'abc'
-page=renderer.page_stream(compressed,True)
-assert page[9]&8
+page=renderer.page_stream(compressed)
+assert not page[9]&8,'bit 0x08 made E1A9 refuse cassette 1 (Máy 2, 26/12)'
 for bad in (b'',compressed[:-1],compressed+b'x'):
- try:renderer.page_stream(bad,False)
+ try:renderer.page_stream(bad)
  except ValueError:pass
  else:raise AssertionError('Invalid band accepted')
 with tempfile.TemporaryDirectory() as tmp:
@@ -94,16 +108,7 @@ with tempfile.TemporaryDirectory() as tmp:
  if '--render' in sys.argv:
   # Real Ubuntu GS/Poppler/sandbox/compression path. No printer/network access.
   pdf=folder/'sample.pdf'
-  # Small valid PDF, one text page, generated without external dependencies.
-  content=b'BT /F1 24 Tf 72 720 Td (ESP32 UBUNTU RENDER TEST) Tj ET'
-  objects=[b'<< /Type /Catalog /Pages 2 0 R >>',b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-           b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.276 841.89] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
-           b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',b'<< /Length '+str(len(content)).encode()+b' >>\nstream\n'+content+b'\nendstream']
-  data=bytearray(b'%PDF-1.4\n');offsets=[0]
-  for i,obj in enumerate(objects,1):offsets.append(len(data));data+=str(i).encode()+b' 0 obj\n'+obj+b'\nendobj\n'
-  xref=len(data);data+=b'xref\n0 6\n0000000000 65535 f \n'
-  for offset in offsets[1:]:data+=f'{offset:010} 00000 n \n'.encode()
-  data+=f'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode();pdf.write_bytes(data)
+  pdf.write_bytes(text_pdf(1))
   if os.environ.get('ESP32_PDFTOPDF'):
    pair=folder/'pair.pdf';laid_out=folder/'layout.pdf'
    subprocess.run(['pdfunite',str(pdf),str(pdf),str(pair)],check=True)
@@ -119,10 +124,25 @@ with tempfile.TemporaryDirectory() as tmp:
   original=renderer.page_stream
   seen={}
   for mode in ('','short','long'):
-   sides=seen[mode]=[];renderer.page_stream=lambda c,s:sides.append((c,s==(mode=='short'))) or original(c,s)
+   sides=seen[mode]=[];renderer.page_stream=lambda c:sides.append(c) or original(c)
    try:renderer.stream(triple,mode)
    finally:renderer.page_stream=original
   plain=seen[''];assert plain[0]==plain[1]==plain[2] and seen['short']==plain
   assert seen['long'][0]==seen['long'][2]==plain[0]!=seen['long'][1],'long edge must rotate only side 2'
   if Path('/usr/bin/cupstestppd').exists():subprocess.run(['cupstestppd','-q',str(ROOT/'ubuntu/esp32-lbp3300.ppd')],check=True)
+# CUPS passes number-up/page-ranges in argv[5]; the filter's own pdftopdf applies
+# them (26/12: 17 pages, number-up=2 -> 9 sides). page-ranges counts laid-out sides.
+if Path('/usr/lib/cups/filter/pdftopdf').exists() and shutil.which('bwrap') and shutil.which('pdftotext'):
+ with tempfile.TemporaryDirectory() as tmp:
+  folder=Path(tmp);shutil.copy(ROOT/'ubuntu/filter.py',folder/'filter.py');shutil.copy(ROOT/'ubuntu/esp32-lbp3300.ppd',folder/'printer.ppd')
+  layout=load('layout_filter',folder/'filter.py');(folder/'in.pdf').write_bytes(text_pdf(8))
+  for opts,want in (('number-up=2',[[1,2],[3,4],[5,6],[7,8]]),('page-ranges=2-3',[[2],[3]]),
+                    ('number-up=2 page-ranges=2',[[3,4]]),('Duplex=DuplexTumble number-up=2 page-ranges=1-2',[[1,2],[3,4]])):
+   seen=[];layout.stream=lambda source,mode:seen.append(subprocess.run(['pdftotext',str(source),'-'],capture_output=True,check=True).stdout.decode()) or b''
+   argv=sys.argv;sys.argv=['esp32pdf','1','user','title','1',opts,str(folder/'in.pdf')]
+   try:layout.main()
+   finally:sys.argv=argv
+   got=[[int(n) for n in re.findall(r'PAGE (\d+)',side)] for side in seen[0].split('\f') if side.strip()]
+   assert got==want,(opts,got)
+ print('PASS: filter pdftopdf applies number-up and page-ranges (laid-out sides)')
 print('PASS: Ubuntu manifest, options, input rejection, Linux backend and CAPT stream parser')
