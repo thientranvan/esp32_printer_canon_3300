@@ -16,8 +16,8 @@ import urllib.request
 
 # Assets come from this fixed commit, never main, so digests cannot drift from source.
 # Bump commit and ASSETS together; check_ubuntu.py verifies both against git.
-BASE='https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/e0b70f3dcf7e277072e49f7e09cf1d2d2a173d74/'
-ASSETS = {'ubuntu/filter.py': 'aedcfed3dd65b2bca877e214e5f11d128364c0baa1a9fd06fb9a49b353311a8d', 'ubuntu/esp32-lbp3300.ppd': '518f8341cd55f3228e2f1908a3727bb38a4c2d1497e29fb2d07652538895092d', 'mac_backend.pl': '8c712ecc7bc4de73fe0a95fc0724ccb5bee2cbe0f4fde55c225d0aa8993201b3', 'server-renderer/render.py': '7ee565a3bb81ceaedf3e18481dff18b1a544f056be7a56f77d913f9b62403bd9', 'server-renderer/build.sh': 'c3881a5d89ad271ab66217ec2563cd101cefc364c3d2b859db1f380315eb7c36', 'server-renderer/compress.c': 'd67bf57f7c133c73d74767d9a4dc54563a67c3daf1ba8c9f5082e8c30b9f2ecf', 'server-renderer/check.py': '665b0b30830db487f2412f8313c84ef1f13460a707794fca332c555ab19b3eba'}  # ASSET_MANIFEST
+BASE='https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/189add4197b852b7507b648d13acff37244d8b8d/'
+ASSETS = {'ubuntu/filter.py': '33973ff9855f712ea4ce891e1c08e6ee2ca3f1c0956292b0760c82cbdb231655', 'ubuntu/esp32-lbp3300.ppd': '518f8341cd55f3228e2f1908a3727bb38a4c2d1497e29fb2d07652538895092d', 'mac_backend.pl': 'a7e4a2357d08b30cd38aef5503f78c19f74645b32206d5b930ef5d614b0c4505', 'server-renderer/render.py': '7ee565a3bb81ceaedf3e18481dff18b1a544f056be7a56f77d913f9b62403bd9', 'server-renderer/build.sh': 'c3881a5d89ad271ab66217ec2563cd101cefc364c3d2b859db1f380315eb7c36', 'server-renderer/compress.c': 'd67bf57f7c133c73d74767d9a4dc54563a67c3daf1ba8c9f5082e8c30b9f2ecf', 'server-renderer/check.py': '665b0b30830db487f2412f8313c84ef1f13460a707794fca332c555ab19b3eba'}  # ASSET_MANIFEST
 TARGET=Path('/usr/lib/cups/filter/esp32printer')
 
 

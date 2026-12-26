@@ -57,8 +57,8 @@ uri="esp32capt://$host:9100/$id"
 printf 'Station: %s / %s / %s\n' "$name" "$id" "$host"
 driver_filter=/Library/Printers/Canon/CUPSCAPT2/Bins/capdftopdl
 driver_ppd=/Library/Printers/PPDs/Contents/Resources/CNMC2LBP3300AUK.ppd.gz
-backend_sha=8c712ecc7bc4de73fe0a95fc0724ccb5bee2cbe0f4fde55c225d0aa8993201b3
-backend_url=https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/e0b70f3dcf7e277072e49f7e09cf1d2d2a173d74/mac_backend.pl
+backend_sha=a7e4a2357d08b30cd38aef5503f78c19f74645b32206d5b930ef5d614b0c4505
+backend_url=https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/189add4197b852b7507b648d13acff37244d8b8d/mac_backend.pl
 jobs=$(/usr/bin/lpstat -W not-completed -o 2>/dev/null | /usr/bin/grep -E '^(ESP32_esp32|Canon_LBP3300_ESP32)-' || true)
 # A stopped queue runs no backend; its held jobs resume through the new backend,
 # which waits for or archives an old cloud receipt and never resends it.
