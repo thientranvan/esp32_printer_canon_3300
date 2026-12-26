@@ -27,13 +27,15 @@ def options(text):
         raise ValueError('Unsupported duplex option')
     if result.get('sides','one-sided') not in ('one-sided','two-sided-long-edge','two-sided-short-edge'):
         raise ValueError('Unsupported sides option')
-    return duplex=='DuplexTumble' or result.get('sides')=='two-sided-short-edge'
+    if duplex=='DuplexTumble' or result.get('sides')=='two-sided-short-edge':return 'short'
+    return 'long' if duplex=='DuplexNoTumble' or result.get('sides')=='two-sided-long-edge' else ''
 
 
 # ponytail: A4/cassette 1, <=42 laid-out sides; extend media parameters and
 # streaming only after physical printer validation.
-def stream(source, short_edge=False):
+def stream(source, mode=''):
     from PIL import Image
+    T=getattr(Image,'Transpose',Image)
     if os.getuid()==0:
         raise ValueError('PDF filter must run unprivileged')
     if not 8<=source.stat().st_size<=20*1024*1024 or not source.read_bytes().startswith(b'%PDF-'):
@@ -51,15 +53,20 @@ def stream(source, short_edge=False):
                       '-mono','-scale-to','7014','input.pdf','page'],folder)
             with Image.open(folder/'page.pbm') as image:
                 if image.width*image.height>36_000_000:raise ValueError('Raster too large')
-                if image.width>image.height:image=image.transpose(Image.Transpose.ROTATE_90 if hasattr(Image,'Transpose') else Image.ROTATE_90)
+                if image.width>image.height:image=image.transpose(T.ROTATE_90)
                 image.thumbnail((4960,7014))
                 canvas=Image.new('1',(4960,7014),1)
                 canvas.paste(image,((4960-image.width)//2,(7014-image.height)//2))
+                # Backend/station pair sides (1,2),(3,4).. of this one-copy PDF for
+                # every copy/collate order; even side is the back. LBP3300 manual
+                # refeed flips the sheet on its short edge (bit 0x08 does not change
+                # it, 25/12 paper test), so long edge rotates only back sides 180°.
+                if mode=='long' and page%2==0:canvas=canvas.transpose(T.ROTATE_180)
                 canvas.save(folder/'page.pbm')
             compressed=subprocess.run([str(Path(__file__).resolve().parent/'capt-compress')],
                 input=pbm((folder/'page.pbm').read_bytes()),stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                 check=True,timeout=120,preexec_fn=limits).stdout
-            output+=page_stream(compressed,short_edge)
+            output+=page_stream(compressed,mode=='short')
             output+=packet(3) if page==count else packet(2)
             if len(output)>20*1024*1024:raise ValueError('CAPT exceeds 20 MiB')
         return output
@@ -83,7 +90,7 @@ def page_stream(compressed,short_edge):
 
 def main():
     if len(sys.argv) not in (6,7):raise ValueError('Invalid CUPS arguments')
-    short=options(sys.argv[5])
+    mode=options(sys.argv[5])
     with tempfile.TemporaryDirectory(prefix='esp-input-') as temp:
         source=Path(temp)/'input.pdf'
         incoming=open(sys.argv[6],'rb') if len(sys.argv)==7 else sys.stdin.buffer
@@ -104,7 +111,7 @@ def main():
                 '/usr/lib/cups/filter/pdftopdf',sys.argv[1],sys.argv[2],sys.argv[3],
                 '1',sys.argv[5],'input.pdf'],folder))
         if laid_out.stat().st_size>20*1024*1024:raise ValueError('Laid-out PDF exceeds 20 MiB')
-        sys.stdout.buffer.write(stream(laid_out,short))
+        sys.stdout.buffer.write(stream(laid_out,mode))
 
 
 if __name__=='__main__':

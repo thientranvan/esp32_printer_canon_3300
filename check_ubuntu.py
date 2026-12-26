@@ -15,8 +15,9 @@ def load(name,path):
 installer=load('installer',ROOT/'install_ubuntu.py');renderer=load('cups_renderer',ROOT/'ubuntu/filter.py')
 for name,digest in installer.ASSETS.items():assert hashlib.sha256((ROOT/name).read_bytes()).hexdigest()==digest,name
 assert installer.valid_name('Máy 2') and not installer.valid_name('bad\nname') and not installer.valid_name('../printer')
-assert renderer.options('PageSize=A4 Duplex=DuplexTumble')
-assert not renderer.options('PageSize=A4 Duplex=DuplexNoTumble')
+for opts,mode in (('PageSize=A4 Duplex=DuplexTumble','short'),('sides=two-sided-short-edge','short'),
+                  ('PageSize=A4 Duplex=DuplexNoTumble','long'),('sides=two-sided-long-edge','long'),('Duplex=None','')):
+ assert renderer.options(opts)==mode,opts
 assert "'1',sys.argv[5],'input.pdf'" in (ROOT/'ubuntu/filter.py').read_text()
 assert 'application/pdf 0 esp32pdf' in (ROOT/'ubuntu/esp32-lbp3300.ppd').read_text()
 for opts in ('PageSize=Letter','Duplex=bad','sides=bad'):
@@ -90,5 +91,15 @@ with tempfile.TemporaryDirectory() as tmp:
    pdf=laid_out
   spool=renderer.stream(pdf)
   subprocess.run(['perl','-e',harness],input=spool,check=True)
+  # Same page x3: long edge rotates only side 2 (back of sheet 1), never 1/3.
+  triple=folder/'triple.pdf';subprocess.run(['pdfunite',str(pdf),str(pdf),str(pdf),str(triple)],check=True)
+  original=renderer.page_stream
+  seen={}
+  for mode in ('','short','long'):
+   sides=seen[mode]=[];renderer.page_stream=lambda c,s:sides.append((c,s==(mode=='short'))) or original(c,s)
+   try:renderer.stream(triple,mode)
+   finally:renderer.page_stream=original
+  plain=seen[''];assert plain[0]==plain[1]==plain[2] and seen['short']==plain
+  assert seen['long'][0]==seen['long'][2]==plain[0]!=seen['long'][1],'long edge must rotate only side 2'
   if Path('/usr/bin/cupstestppd').exists():subprocess.run(['cupstestppd','-q',str(ROOT/'ubuntu/esp32-lbp3300.ppd')],check=True)
 print('PASS: Ubuntu manifest, options, input rejection, Linux backend and CAPT stream parser')

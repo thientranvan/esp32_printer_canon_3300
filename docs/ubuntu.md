@@ -52,6 +52,13 @@ Các công cụ CUPS kiểm thử chỉ giải nén trong `/tmp` trên VPS, khô
 hoặc thay dịch vụ web production. Chưa chạy bộ cài đầy đủ trên desktop Ubuntu và
 chưa xác nhận giấy in thực tế từ Ubuntu; đặc biệt cần nghiệm thu chiều hai mặt.
 
+Cài thật 25/12/2026 trên Ubuntu: LBP3300 hai mặt thủ công ra lật cạnh ngắn với cả
+DuplexNoTumble và DuplexTumble (bit 0x08 trong tham số trang không đổi chiều). Người
+dùng xác nhận giấy đúng cạnh dài bằng cách tạm: xoay 180° trang chẵn trong PDF rồi in
+DuplexNoTumble. Filter nay tự làm: cạnh dài xoay 180° mặt chẵn sau bố cục (mặt sau,
+backend/trạm ghép cặp 1–2, 3–4… cho mọi bản/collate); cạnh ngắn không xoay. Bản filter
+này chưa được in giấy nghiệm thu.
+
 Bubblewrap phải chạy được với tài khoản CUPS; sandbox lỗi thì render thất bại,
 không có fallback bỏ sandbox hoặc tự đổi cấu hình kernel/AppArmor.
 
