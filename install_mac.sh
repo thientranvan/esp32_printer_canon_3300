@@ -60,7 +60,13 @@ driver_ppd=/Library/Printers/PPDs/Contents/Resources/CNMC2LBP3300AUK.ppd.gz
 backend_sha=32eb74ea76bf5ad1c3a438b84be908afb2247ee8ef39764a26121f12cc1c88f0
 backend_url=https://raw.githubusercontent.com/thientranvan/esp32_printer_canon_3300/64bfdda1888fb39416cf72b8959a81fce402d470/mac_backend.pl
 jobs=$(/usr/bin/lpstat -W not-completed -o 2>/dev/null | /usr/bin/grep -E '^(ESP32_esp32|Canon_LBP3300_ESP32)-' || true)
-if [ -n "$jobs" ] || [ -e "$cache_dir/pending.txt" ] || [ -e "$cache_dir/cloud-job.json" ] || [ -e "$legacy_cache_dir/pending.txt" ] || [ -e "$legacy_cache_dir/cloud-job.json" ]; then
+# A stopped queue runs no backend; its held jobs resume through the new backend,
+# which waits for or archives an old cloud receipt and never resends it.
+active=
+for job_queue in $(printf '%s\n' "$jobs" | /usr/bin/sed -n 's/^\([A-Za-z0-9_]*\)-[0-9][0-9]* .*/\1/p' | /usr/bin/sort -u); do
+  /usr/bin/lpstat -p "$job_queue" 2>/dev/null | /usr/bin/grep -qw disabled || active=1
+done
+if [ -n "$active" ] || [ -e "$cache_dir/pending.txt" ] || [ -e "$legacy_cache_dir/pending.txt" ]; then
   echo 'Resolve existing/uncertain print jobs before installing; no jobs were deleted.' >&2
   exit 1
 fi
@@ -138,6 +144,12 @@ fi
 /usr/bin/perl -pi -e 's/^\*DefaultInputSlot:.*$/*DefaultInputSlot: Cas1/; s/^\*DefaultPageSize:.*$/*DefaultPageSize: A4/; s/^\*DefaultPageRegion:.*$/*DefaultPageRegion: A4/; s/^\*DefaultCNDuplex:.*$/*DefaultCNDuplex: False/' "$work/Canon_ESP32.ppd"
 /usr/bin/install -d -m 755 "$target_dir"
 /usr/bin/install -d -m 700 "$cache_dir"
+# Old cloud receipt: ask the server with the credential that uploaded it. Ended
+# jobs are archived (never resent); a running one is left to the backend.
+unresolved=false
+if [ -e "$cache_dir/cloud-job.json" ]; then
+  /usr/bin/perl "$backend" --resolve-cloud "$id" 120 || unresolved=true
+fi
 cloud_config=${3:-$source_dir/$id.cloud.json}
 if [ -n "${3:-}" ] && [ ! -f "$cloud_config" ]; then echo "Cloud configuration file not found." >&2; exit 1; fi
 if [ -f "$cloud_config" ]; then
@@ -146,7 +158,11 @@ if [ -f "$cloud_config" ]; then
     die "Cloud config too large" if length($b)>4096;my $c=decode_json($b);
     die "Invalid cloud config" unless $c->{schema}==1 && $c->{station_id} eq $ARGV[1] && $c->{token}=~/\A[A-Za-z0-9_-]{32,256}\z/;
   ' "$cloud_config" "$id"
-  /usr/bin/install -m 600 "$cloud_config" "$cache_dir/cloud.json"
+  if [ "$unresolved" = true ] && [ -f "$cache_dir/cloud.json" ]; then
+    echo 'Previous cloud job still unresolved; kept current cloud credential. Printing resolves it automatically.' >&2
+  else
+    /usr/bin/install -m 600 "$cloud_config" "$cache_dir/cloud.json"
+  fi
 fi
 /usr/bin/install -m 644 "$backend" "$target_dir/mac_backend.pl"
 if [ "$remote" = true ]; then

@@ -48,3 +48,63 @@ receipt thì đổi tên sang `cloud-<state>-<spool>.json` (không xóa, không 
 không ghi là completed) rồi resume queue. `uncertain`, chưa kết thúc, 404/auth/
 network error, hoặc spool job còn trong CUPS: giữ receipt. Đường in (backend
 CUPS) không đổi; GET đối soát tối đa mỗi 30 giây.
+
+## Cập nhật 26/12/2026: receipt cloud cũ tự xử lý trên cả 3 OS
+
+Yêu cầu: receipt cloud cũ (`cloud-job.json` trên Mac/Ubuntu, `cloud-job.txt` trên Windows) không
+bao giờ làm disable hàng in hoặc dừng bridge nữa, không cần người chạy tay. Lệnh cũ tuyệt đối
+không tự in lại.
+
+**Cách xử lý chung.** Khi gặp receipt của một job khác, backend/bridge GET đúng ID bằng credential
+hiện có. Server kiểm tra identity/hash. Kết quả xử lý theo bảng:
+
+| Trạng thái / phản hồi | Xử lý |
+|---|---|
+| `completed` | Chuyển sang `cloud-completed.*`. |
+| `failed`, `cancelled`, `uncertain` | Đổi tên `cloud-<state>-…` rồi in tiếp job mới. Không xóa, không gửi lại. |
+| HTTP 404/410 (không tồn tại) | Như trên, tên `missing`. |
+| Không có credential để hỏi | Như trên, tên `unverifiable`. |
+| Receipt rỗng/hỏng | Như trên, tên `invalid`. Receipt được ghi và sync trước PUT, nên hỏng nghĩa là chưa upload. |
+| `queued`, `claimed`, `downloading`, `printing`, `waiting_printer`, `paused` | Chờ, hỏi lại mỗi 10 s. Hàng/bridge vẫn bật. |
+| 401/403, lỗi mạng, lệch identity | Như trên. |
+
+**Mac/Ubuntu (`mac_backend.pl`).**
+- Job chính của receipt (cùng spool ID và identity) vẫn tiếp tục upload cùng ID. PUT idempotent:
+  server khử trùng theo `client_job_id`.
+- Server báo `failed`/`cancelled`/`uncertain` (hoặc lệch identity/trạng thái lạ):
+  - lưu trữ receipt;
+  - backend thoát mã 5 (`Not resent:` → CUPS hủy job đó, queue không bị stop).
+- Server từ chối hẳn (409/410/413/415/422, hoặc GET 404): lưu trữ và thoát mã 5 tương tự.
+- Lỗi mạng/5xx/401/403 thử lại cùng ID tại chỗ mỗi 15 s thay vì thoát mã 4.
+- CUPS chạy lại đúng job đã lưu trữ (cùng spool ID và identity) thì không gửi lại, thoát mã 5.
+- Monitor Mac resume các queue bị bản cũ stop với thông báo cloud sau khi đã hỏi server. Các thông
+  báo đó là `Unresolved different cloud job`, `Cloud job stopped`, `Cloud request failed`,
+  `Cloud receipt exists but cloud is not configured`.
+
+**Windows (bridge C#).**
+- Lúc khởi động, capture của chính receipt tiếp tục upload cùng ID. Receipt khác được hỏi server;
+  khi job đã kết thúc thì receipt và capture vào `Archived\cloud-<state>-…`.
+- Job kết thúc trên server, bị từ chối hoặc lệch identity: lưu trữ, ghi `not resent`, bridge
+  không `STOPPED`.
+- Lỗi mạng/5xx/401/403: thử lại cùng ID.
+
+**Bộ cài.**
+- Ubuntu/Mac:
+  - không còn dừng vì receipt cloud;
+  - gọi `backend --resolve-cloud <station> 120` để hỏi server bằng credential cũ trước khi ghi
+    credential mới;
+  - nếu job cũ còn chạy thì giữ credential cũ và để backend xử lý tiếp;
+  - receipt di chuyển cùng state khi migration;
+  - job đang chờ trong queue đã stopped không chặn cài nữa, vì job đó chạy lại qua backend mới.
+- Windows:
+  - không còn throw vì `cloud-job.txt`;
+  - giữ credential cũ nếu receipt chưa xong;
+  - bridge STOPPED với job đang chờ trong spooler không chặn cài;
+  - listener chưa mở vì đang đối soát job cloud cũ thì chỉ cảnh báo.
+- `pending.txt` (LAN chưa rõ kết quả) giữ nguyên quy tắc cũ.
+
+**Kiểm thử.**
+- `check_mac_cloud_retire.py` và `check_cloud_fallback.py`. Phần C# chạy bằng mcs/mono trong Docker
+  `mono:6.12`.
+- `check_mac_state_migration.py`, `check_ubuntu.py`, `check_installers.py`, `check_windows_exe.py`.
+- Chưa chạy trên Mac/Ubuntu/Windows thật. Cần cài lại bộ cài mới.

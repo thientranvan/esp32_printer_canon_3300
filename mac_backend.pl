@@ -34,7 +34,6 @@ sub enroll {
     die "Invalid station\n" unless $id=~/\Aesp32-[0-9a-f]{12}\z/;
     die "Enrollment requires root\n" if $>;
     $stationId=$id;$cache.="/$id";return if cloud_config();
-    die "Unresolved cloud job\n" if -e "$cache/cloud-job.json";
     my $record="$cache/enrollment.json";my $e;
     if(-e $record){open(my $f,'<',$record) or die "Cannot read enrollment\n";$e=eval{JSON::PP::decode_json(do{local $/;<$f>})};close($f);}
     else{
@@ -75,7 +74,7 @@ sub cloud_request {
     my ($cfg,$name)=File::Temp::tempfile('esp-cloud-XXXX',TMPDIR=>1,UNLINK=>1);chmod(0600,$name);
     print $cfg qq(url = "https://quanly.lophocbinhminh.com/api/print/v1/client/stations/$stationId/$path"\n);
     print $cfg qq(header = "Authorization: Bearer $c->{token}"\nrequest = "$method"\n);
-    print $cfg "silent\nshow-error\nfail\nproto = \"=https\"\nconnect-timeout = 5\nmax-time = 120\nmax-filesize = 65536\nretry = 2\nretry-delay = 2\nretry-max-time = 180\n";
+    print $cfg "silent\nshow-error\nproto = \"=https\"\nconnect-timeout = 5\nmax-time = 120\nmax-filesize = 65536\nretry = 2\nretry-delay = 2\nretry-max-time = 180\nwrite-out = \"\\n%{http_code}\"\n";
     print $cfg "connect-timeout = 3\nmax-time = 8\nretry = 0\n" if $quick;
     if(defined $body){
       require MIME::Base64;
@@ -87,8 +86,9 @@ sub cloud_request {
     close($cfg);
     open(my $curl,'-|','/usr/bin/curl','--config',$name) or fail('Cloud request failed');
     my $raw='';while(length($raw)<=65536){my $n=read($curl,my $part,4096);last unless $n;$raw.=$part;}
-    my $ok=close($curl);unlink($name);
-    fail('Cloud request failed; retained receipt, retry same job only') unless $ok && length($raw)<=65536;
+    my $ok=close($curl);unlink($name);my $code=$raw=~s/\n([0-9]{3})\z//?$1:0;
+    fail("Cloud HTTP $code") if $code>=300;
+    fail('Cloud request failed; retained receipt, retry same job only') unless $ok && $code && length($raw)<=65536;
     my $r=eval {JSON::PP::decode_json($raw)};fail('Invalid cloud response') unless ref($r) eq 'HASH';return $r;
 }
 sub cloud_prepare {
@@ -113,37 +113,67 @@ sub cloud_identity {
 }
 sub cloud_was_selected {
     my ($pages,$copies,$duplex,$collate)=@_;
-    finish_completed_cloud() if -e "$cache/cloud-job.json";
-    return 1 if -e "$cache/cloud-job.json";
+    while(-e "$cache/cloud-job.json"){
+      # The receipt's own CUPS job resumes the same idempotent upload.
+      my $r=read_receipt("$cache/cloud-job.json");
+      if($r && ($r->{spool_id}//'') eq $ARGV[0] && eval{cloud_config()}){my ($id)=eval{cloud_identity($pages,$copies,$duplex,$collate)};return 1 if $id && $id eq $r->{id};}
+      my $state=reconcile_cloud();last unless -e "$cache/cloud-job.json";
+      print STDERR "INFO: Waiting for previous cloud job (server: ".($state||'unknown')."); this job starts after it ends, nothing resent\n";
+      sleep 10;
+    }
+    if(my $state=cloud_ended_retry($pages,$copies,$duplex,$collate)){fail("Not resent: CUPS job $ARGV[0] already ended on server ($state)");}
     return 0 unless -e "$cache/cloud-completed.json";
     require JSON::PP;open(my $f,'<',"$cache/cloud-completed.json") or fail('Cannot read completed cloud receipt');
     my $r=eval {JSON::PP::decode_json(do{local $/;<$f>})};close($f);fail('Invalid completed cloud receipt') unless $r;
     return 0 unless ($r->{spool_id}//'') eq $ARGV[0];
     my ($id)=cloud_identity($pages,$copies,$duplex,$collate);return ($r->{id}//'') eq $id;
 }
-# $queue (monitor only): also archive server-cancelled/failed receipts once CUPS no
-# longer holds that spool job, so nothing can retry it over LAN. Uncertain stays.
-sub finish_completed_cloud {
-    my ($queue)=@_;my $receipt="$cache/cloud-job.json";return 0 unless -f $receipt && -s $receipt<=4096;
-    require JSON::PP;my $done=eval {
-        open(my $f,'<',$receipt) or die 'receipt';my $r=JSON::PP::decode_json(do{local $/;<$f>});close($f);
-        die 'identity' unless ref($r) eq 'HASH' && ($r->{id}//'')=~/\Aclient-[0-9a-f]{48}\z/ && ($r->{sha256}//'')=~/\A[0-9a-f]{64}\z/;
-        my $c=cloud_config();die 'config' unless $c;
-        my $v=cloud_request($c,'GET',"jobs/$r->{id}",undef,undef,undef,1);
-        die 'mismatch' unless ($v->{schema}//0)==1 && ($v->{station_id}//'') eq $stationId && ($v->{client_job_id}//'') eq $r->{id} && ($v->{sha256}//'') eq $r->{sha256};
-        my $state=$v->{state}//'';
-        if($queue && ($state eq 'cancelled' || $state eq 'failed') && ($r->{spool_id}//'')=~/\A[0-9]+\z/){
-          local $ENV{LC_ALL}='C';
-          open(my $p,'-|','/usr/bin/lpstat','-W','not-completed','-o',$queue) or die 'cups';
-          my $jobs=do{local $/;<$p>}//'';close($p) or die 'cups';
-          die 'spool job active' if $jobs=~/^\Q$queue\E-$r->{spool_id}\s/m;
-          rename($receipt,"$cache/cloud-$state-$r->{spool_id}.json") or die 'archive';
-          print STDERR "INFO: Archived $state cloud receipt $r->{id} (CUPS job $r->{spool_id} ended); not resent\n";return 1;
-        }
-        die 'unfinished' unless $state eq 'completed';
-        rename($receipt,"$cache/cloud-completed.json") or die 'archive';1;
-    };
-    return $done?1:0; # Unknown/uncertain/404/auth errors retain the upload receipt.
+sub read_receipt {
+    my ($path)=@_;require JSON::PP;return unless -f $path && -s $path<=4096;
+    open(my $f,'<',$path) or return;my $r=eval{JSON::PP::decode_json(do{local $/;<$f>})};close($f);
+    return ref($r) eq 'HASH' && ($r->{id}//'')=~/\Aclient-[0-9a-f]{48}\z/ && ($r->{sha256}//'')=~/\A[0-9a-f]{64}\z/ ? $r : undef;
+}
+sub archive_receipt {
+    my ($r,$state)=@_;my $spool=(($r->{spool_id}//'')=~/\A([0-9]+)\z/)?$1:0;
+    my $dest=$state eq 'completed'?"$cache/cloud-completed.json":"$cache/cloud-$state-$spool-".time."-$$.json";
+    rename("$cache/cloud-job.json",$dest) or return 0;
+    print STDERR "INFO: Cloud receipt ".($r->{id}//'(unreadable)')." archived as $state; never resent\n";return 1;
+}
+# Receipt of an earlier job: the server decides. Ended (completed/failed/cancelled/
+# uncertain, 404/410 gone, or no credential/identity to ask) archives it; queued/
+# printing and auth/network/identity doubt keep it. Returns server state or ''.
+sub reconcile_cloud {
+    return 'none' unless -e "$cache/cloud-job.json";
+    # The receipt is synced before PUT: unreadable means no upload identity exists.
+    my $r=read_receipt("$cache/cloud-job.json");return archive_receipt({},'invalid')?'invalid':'' unless $r;
+    my $c=eval{cloud_config()};return archive_receipt($r,'unverifiable')?'unverifiable':'' unless $c;
+    my $v=eval{cloud_request($c,'GET',"jobs/$r->{id}",undef,undef,undef,1)};
+    return '' unless $v || $@=~/^Cloud HTTP (?:404|410)\b/;
+    return '' if $v && !(($v->{schema}//0)==1 && ($v->{station_id}//'') eq $stationId && ($v->{client_job_id}//'') eq $r->{id} && ($v->{sha256}//'') eq $r->{sha256});
+    my $state=$v?($v->{state}//''):'missing';
+    return $state unless $state=~/\A(?:completed|failed|cancelled|uncertain|missing)\z/;
+    return archive_receipt($r,$state)?$state:'';
+}
+# A CUPS retry of a job whose receipt was archived unfinished is never resent.
+sub cloud_ended_retry {
+    my ($pages,$copies,$duplex,$collate)=@_;my $spool=$ARGV[0]//'';return unless $spool=~/\A[0-9]+\z/;
+    opendir(my $d,$cache) or return;my @old=grep{/\Acloud-[a-z]+-\Q$spool\E(?:-[0-9]+-[0-9]+)?\.json\z/}readdir($d);closedir($d);
+    return unless @old;my ($id)=eval{cloud_identity($pages,$copies,$duplex,$collate)};return unless $id;
+    for my $name(@old){my $r=read_receipt("$cache/$name");return $1 if $r && $r->{id} eq $id && $name=~/\Acloud-([a-z]+)-/;}
+    return;
+}
+# Network/server/auth trouble retries the same idempotent request; it never stops
+# the queue. Permanent rejection archives the receipt and ends the job, not resent.
+sub cloud_retry {
+    my ($c,$method,$id,$body,$hash)=@_;
+    while(1){
+      my $r=eval{cloud_request($c,$method,"jobs/$id",$body,$hash,$ARGV[2])};return $r if $r;my $error=$@;
+      if($error=~/^Cloud HTTP (409|410|413|415|422|404)\b/ && !($1==404 && $method eq 'PUT')){
+        my $code=$1;archive_receipt(read_receipt("$cache/cloud-job.json")||{},$code==404||$code==410?'missing':'rejected');
+        fail("Not resent: server answered HTTP $code for cloud job");
+      }
+      $error=~s/\s+\z//;print STDERR "INFO: Cloud unavailable ($error); retrying the same job in 15 s, nothing resent twice\n";sleep 15;
+    }
 }
 sub cloud_print {
     my ($c,$pages,$copies,$duplex,$collate,$raw)=@_;
@@ -158,15 +188,15 @@ sub cloud_print {
       print $f JSON::PP::encode_json({id=>$id,sha256=>$hash,spool_id=>$ARGV[0]}) or fail('Cannot write cloud receipt');require IO::Handle;$f->flush() or fail('Cannot flush cloud receipt');$f->sync() or fail('Cannot sync cloud receipt');close($f) or fail('Cannot save cloud receipt');
     }
     require File::Temp;my ($f,$path)=File::Temp::tempfile('esp-job-XXXX',TMPDIR=>1,UNLINK=>1);binmode($f);print $f $data or fail('Cannot write cloud artifact');close($f) or fail('Cannot save cloud artifact');
-    my $r=cloud_request($c,'PUT',"jobs/$id",$path,$hash,$ARGV[2]);unlink($path);
+    my $r=cloud_retry($c,'PUT',$id,$path,$hash);unlink($path);
     while(1){
-      fail('Cloud receipt identity mismatch') unless ($r->{schema}//0)==1&&($r->{station_id}//'') eq $stationId&&($r->{client_job_id}//'') eq $id&&($r->{sha256}//'') eq $hash;
       my $state=$r->{state}//'';
-      fail('Invalid cloud job state') unless $state =~ /\A(?:queued|claimed|downloading|printing|waiting_printer|paused|uncertain|completed|failed|cancelled)\z/;
+      $state='mismatch' unless ($r->{schema}//0)==1&&($r->{station_id}//'') eq $stationId&&($r->{client_job_id}//'') eq $id&&($r->{sha256}//'') eq $hash;
+      $state='invalid' unless $state =~ /\A(?:queued|claimed|downloading|printing|waiting_printer|paused|uncertain|completed|failed|cancelled|mismatch)\z/;
       print STDERR "INFO: Cloud $state; progress from ESP only\n";
       if($state eq 'completed'){rename($receipt,"$cache/cloud-completed.json") or fail('Cannot archive cloud receipt');return;}
-      fail('Cloud job stopped; inspect server job before retry') if $state eq 'failed'||$state eq 'cancelled'||$state eq 'uncertain';
-      sleep 2;$r=cloud_request($c,'GET',"jobs/$id");
+      if($state=~/\A(?:failed|cancelled|uncertain|mismatch|invalid)\z/){archive_receipt(read_receipt($receipt)||{},$state);fail("Not resent: cloud job $state on server");}
+      sleep 2;$r=cloud_retry($c,'GET',$id);
     }
 }
 sub packet { return pack('vv', $_[0], length($_[1] // '') + 4) . ($_[1] // ''); }
@@ -382,13 +412,16 @@ sub retire_pending {
     return 1;
 }
 sub recover_stopped_queue {
-    my ($s,$queue,$local)=@_;return unless -f $pending || -f "$cache/cloud-job.json";
+    my ($s,$queue,$local)=@_;
     local $ENV{LC_ALL}='C';
     open(my $p,'-|','/usr/bin/lpstat','-p',$queue,'-l') or return;
     my $text=do{local $/;<$p>}//'';my $ok=close($p);
     return unless $ok && $text=~/\bdisabled\b/;
-    my $cleaned=$text=~/Previous result uncertain; inspect pending\.txt/ ? ($local && retire_pending($s)) :
-        $text=~/Unresolved different cloud job; inspect cloud-job\.json/ ? finish_completed_cloud($queue) : 0;
+    # Cloud stops came from older backends; this one waits/archives and never
+    # resends, so resuming is safe once the server has been asked.
+    my $cloud=$text=~/Unresolved different cloud job|Cloud job stopped; inspect server job|Cloud request failed; retained receipt|Cloud receipt exists but cloud is not configured/;
+    reconcile_cloud() if $cloud;
+    my $cleaned=$text=~/Previous result uncertain; inspect pending\.txt/ ? ($local && retire_pending($s)) : $cloud;
     return unless $cleaned;
     # Resume only our uncertainty stop after cleanup, never an operator pause.
     system('/usr/sbin/cupsenable',$queue)==0 or warn "Cannot resume cleaned local queue\n";
@@ -536,6 +569,17 @@ sub monitor {
 }
 sub main {
     if(@ARGV==3 && ($ARGV[0] eq '--enroll'||$ARGV[0] eq '--enroll-cloud')){enroll($ARGV[1],$ARGV[2],$ARGV[0] eq '--enroll-cloud');return 0;}
+    # Installer: ask the server about an old receipt with the current credential.
+    if(@ARGV>=2 && $ARGV[0] eq '--resolve-cloud'){
+      fail('Invalid station') unless $ARGV[1]=~/\Aesp32-[0-9a-f]{12}\z/;$stationId=$ARGV[1];$cache.="/$stationId";
+      my $until=time+(($ARGV[2]//0)=~/\A([0-9]{1,5})\z/?$1:0);
+      while(-e "$cache/cloud-job.json"){
+        my $state=reconcile_cloud();last unless -e "$cache/cloud-job.json";
+        if(time>=$until){print "Previous cloud job still ".($state||'unknown')." on server; receipt kept, the next print resolves it.\n";exit 3;}
+        print "Waiting for previous cloud job (server: ".($state||'unknown').")...\n";sleep 10;
+      }
+      return 0;
+    }
     if(@ARGV>=3 && ($ARGV[0] eq '--monitor' || $ARGV[0] eq '--monitor-once')){
       monitor($ARGV[1],$ARGV[2],$ARGV[0] eq '--monitor-once');return 0;
     }
@@ -596,7 +640,7 @@ sub main {
     my $cloud;
     my $cloudDuplex=$duplex?($ARGV[4]=~/(?:BindEdge=Top|Duplex=DuplexTumble|sides=two-sided-short-edge)/i?3:2):1;
     if(cloud_was_selected(\@pages,$ARGV[3],$cloudDuplex,$collate)){
-        $cloud=cloud_config();fail('Cloud receipt exists but cloud is not configured') unless $cloud;
+        $cloud=cloud_config();fail('Not resent: cloud receipt exists but cloud is not configured') unless $cloud;
         cloud_print($cloud,\@pages,$ARGV[3],$cloudDuplex,$collate,$job);return;
     }
     $socket = IO::Socket::INET->new(PeerAddr => $host, PeerPort => ($port || 9100), Proto => 'tcp', Timeout => 5) if !$stationId||$lanIdentity;
@@ -608,4 +652,4 @@ sub main {
     print_pages(@plan);
     close($socket);
 }
-eval { main(); 1 } or do { my $error=$@||'Unknown print failure'; print STDERR 'ERROR: ', $error; if($error =~ /^Operator cancelled/){unlink($pending) if -e $pending;exit 5;}exit 4; };
+eval { main(); 1 } or do { my $error=$@||'Unknown print failure'; print STDERR 'ERROR: ', $error; exit 5 if $error =~ /^Not resent:/; if($error =~ /^Operator cancelled/){unlink($pending) if -e $pending;exit 5;}exit 4; };

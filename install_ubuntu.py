@@ -79,9 +79,16 @@ def allow_filter_apparmor(profiles=Path('/etc/apparmor.d'),enabled=Path('/sys/mo
     run('apparmor_parser','-r',str(profile))
     return True
 
+def queue_stopped(queue):
+    # A stopped queue runs no backend: its held jobs resume through the new one,
+    # which waits for or archives an old cloud receipt and never resends it.
+    state=subprocess.run(['lpstat','-p',queue],capture_output=True,text=True,env={**os.environ,'LC_ALL':'C'})
+    return state.returncode==0 and re.search(r'\bdisabled\b',state.stdout) is not None
+
 def migrate_state(legacy,folder):
+    # A cloud receipt migrates with its credential; the backend asks the server.
     for path in (legacy,folder):
-        if any((path/name).exists() for name in ('pending.txt','cloud-job.json')):
+        if (path/'pending.txt').exists():
             raise ValueError('Unresolved job; state not migrated')
     if not folder.exists() and legacy.is_dir():
         folder.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -118,10 +125,10 @@ def main():
     station=p['id'];queue='ESP32_'+station.replace('-','');uri=f'esp32capt://{host}:9100/{station}'
     cache=Path('/var/lib/esp32printer')/station
     roots=[Path('/var/lib/esp32printer'),Path('/var/cache/cups/esp32printer')]
-    if any(next(root.glob('*/'+name),None) for root in roots for name in ('pending.txt','cloud-job.json')):raise ValueError('Previous result uncertain. Inspect pending.txt; no automatic reprint or deletion.')
+    if any(next(root.glob('*/pending.txt'),None) for root in roots):raise ValueError('Previous result uncertain. Inspect pending.txt; no automatic reprint or deletion.')
     if shutil.which('lpstat'):
         jobs=subprocess.run(['lpstat','-W','not-completed','-o'],capture_output=True,text=True)
-        if any(line.startswith('ESP32_esp32') for line in jobs.stdout.splitlines()):raise ValueError('Resolve queued jobs before reinstalling; nothing deleted')
+        if any(not queue_stopped(q) for q in {line.split()[0].rsplit('-',1)[0] for line in jobs.stdout.splitlines() if line.startswith('ESP32_esp32')}):raise ValueError('Resolve queued jobs before reinstalling; nothing deleted')
         old=subprocess.run(['lpstat','-v',queue],capture_output=True,text=True)
         if old.returncode==0 and not old.stdout.strip().endswith('/'+station):raise ValueError('Queue belongs to another device')
     migrate_state(Path('/var/cache/cups/esp32printer')/station,cache)
@@ -162,6 +169,9 @@ def main():
         pdf.write_text('#!/bin/sh\nexec /usr/bin/python3 /usr/lib/cups/filter/esp32printer/filter.py "$@"\n');pdf.chmod(0o755)
         allow_filter_apparmor()
         cache.mkdir(parents=True,exist_ok=True);cache.chmod(0o700)
+        # Old cloud receipt: ask the server with the credential that uploaded it.
+        # Ended jobs are archived (never resent); a running one is left to the backend.
+        unresolved=(cache/'cloud-job.json').exists() and subprocess.run(['perl',str(TARGET/'backend.pl'),'--resolve-cloud',station,'120']).returncode!=0
         cloud_config=args.cloud_config or Path(__file__).resolve().parent/(station+'.cloud.json')
         if args.cloud_config and not cloud_config.is_file():raise ValueError('Cloud configuration file not found')
         if cloud_config.exists():
@@ -170,10 +180,11 @@ def main():
             if len(raw)>4096:raise ValueError('Cloud configuration too large')
             c=json.loads(raw)
             if c.get('schema')!=1 or c.get('station_id')!=station or not re.fullmatch(r'[A-Za-z0-9_-]{32,256}',c.get('token','')):raise ValueError('Invalid cloud configuration')
-            if (cache/'cloud-job.json').exists():raise ValueError('Unresolved cloud job')
-            fd=os.open(cache/'cloud.json',os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
-            with os.fdopen(fd,'w') as f:json.dump(c,f)
-            (cache/'cloud.json').chmod(0o600)
+            if unresolved and (cache/'cloud.json').exists():print('Warning: previous cloud job still unresolved; kept current cloud credential. Printing resolves it automatically.',flush=True)
+            else:
+                fd=os.open(cache/'cloud.json',os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+                with os.fdopen(fd,'w') as f:json.dump(c,f)
+                (cache/'cloud.json').chmod(0o600)
         enrollment=subprocess.run(['perl',str(TARGET/'backend.pl'),'--enroll-cloud' if args.remote_id else '--enroll',host,station])
         if args.remote_id and enrollment.returncode:raise ValueError('Remote enrollment failed; rerun installer after server update')
         if enrollment.returncode:

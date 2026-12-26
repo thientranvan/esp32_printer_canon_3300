@@ -286,9 +286,14 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
 Start-Sleep -Milliseconds 500
 Start-ScheduledTask -TaskName "ESP32PrinterStatus-$stationId"
 
-if (@(Get-Printer | Where-Object { $_.PortName -eq $portName -and $_.JobCount -ne 0 }).Count) { throw 'Status window installed. Print queue is not empty. Resolve existing jobs first; no jobs were deleted.' }
-if (Test-Path "$root\cloud-job.txt") { throw 'Cloud job unresolved. Wait for server result before upgrading; no files changed.' }
-$unresolved=(Test-Path "$root\pending.txt") -or @(Get-ChildItem "$root\*.capt" -ErrorAction SilentlyContinue).Count -gt 0
+# A stopped bridge accepts no data: queued jobs wait in the spooler for the new bridge.
+$bridgeNote=Get-Content "$root\status.txt" -Raw -ErrorAction SilentlyContinue
+$bridgeStopped=$existing -and $bridgeNote -match '\bSTOPPED:' -and !(Get-NetTCPConnection -LocalPort $localPort -State Listen -ErrorAction SilentlyContinue)
+if (!$bridgeStopped -and @(Get-Printer | Where-Object { $_.PortName -eq $portName -and $_.JobCount -ne 0 }).Count) { throw 'Status window installed. Print queue is not empty. Resolve existing jobs first; no jobs were deleted.' }
+# An old cloud receipt and its capture are settled by the new bridge with the
+# server (ended: archived, never resent; running: waits). Not a blocker.
+$cloudCapture=if (Test-Path "$root\cloud-job.txt") {@((Get-Content -LiteralPath "$root\cloud-job.txt" -Raw) -split "`n")[2]} else {$null}
+$unresolved=(Test-Path "$root\pending.txt") -or @(Get-ChildItem "$root\*.capt" -ErrorAction SilentlyContinue | Where-Object { $_.Name -cne $cloudCapture }).Count -gt 0
 if ($unresolved) {
  $note=Get-Content "$root\status.txt" -Raw -ErrorAction SilentlyContinue
  if (!$existing -or $note -notmatch '\bSTOPPED:') { throw 'Bridge has an unresolved/active capture. Wait until it stops before upgrading; no data was changed.' }
@@ -644,8 +649,8 @@ public static class Esp32CaptBridge {
  static CloudReceipt CloudRequest(CloudConfig c,string method,string id,byte[] body,string hash,string title){
   for(int attempt=0;;attempt++){
    try{return CloudRequestOnce(c,method,id,body,hash,title);}catch(WebException e){
-    var response=e.Response as HttpWebResponse;int code=response==null?0:(int)response.StatusCode;if(response!=null)response.Close();
-    if(attempt>=2 || (code!=0&&code!=408&&code!=429&&code<500))throw;
+    var response=e.Response as HttpWebResponse;int code=response==null?HttpCode(e):(int)response.StatusCode;if(response!=null)response.Close();
+    e.Data["http"]=code;if(attempt>=2 || (code!=0&&code!=408&&code!=429&&code<500))throw;
     Thread.Sleep(2000);
    }
   }
@@ -666,8 +671,54 @@ public static class Esp32CaptBridge {
   }
  }
  static string CloudId(string file,string hash){return "client-"+CloudHash(System.Text.Encoding.UTF8.GetBytes("__STATION_ID__"+"\n"+Path.GetFileNameWithoutExtension(file)+"\n"+hash)).Substring(0,48);}
+ static int CloudRetryMs=15000;
+ static int HttpCode(Exception e){return e.Data.Contains("http")?(int)e.Data["http"]:0;}
+ // Receipt of an earlier job: the server decides. Ended (completed/failed/cancelled/
+ // uncertain, 404/410 gone, no credential) archives receipt and capture, never resent.
+ // Queued/printing and auth/network/identity doubt keep both. True when archived.
+ static bool SettleCloudReceipt(){
+  string receipt=Path.Combine(Root,"cloud-job.txt");if(!File.Exists(receipt))return true;
+  string[] saved=File.ReadAllText(receipt).Split('\n');string state="invalid";
+  if(saved.Length==3&&System.Text.RegularExpressions.Regex.IsMatch(saved[0],@"\Aclient-[0-9a-f]{48}\z")){
+   CloudConfig c=null;try{c=ReadCloud();}catch(Exception){}
+   state="unverifiable";
+   if(c!=null){
+    Note("Checking previous cloud job with server; nothing is resent");
+    try{
+     CloudReceipt r=CloudRequest(c,"GET",saved[0],null,saved[1],"");
+     if(r==null||r.schema!=1||r.station_id!=c.station_id||r.client_job_id!=saved[0]||r.sha256!=saved[1]){Note("Previous cloud job identity unverified; receipt kept, retrying");return false;}
+     state=r.state??"";
+    }catch(WebException e){int code=HttpCode(e);if(code!=404&&code!=410){Note("Previous cloud job unverified ("+e.Message+"); receipt kept, retrying");return false;}state="missing";}
+    catch(InvalidDataException e){Note("Previous cloud job unverified ("+e.Message+"); receipt kept, retrying");return false;}
+    catch(System.Runtime.Serialization.SerializationException){Note("Previous cloud job unverified (invalid response); receipt kept, retrying");return false;}
+    if(Array.IndexOf(new string[]{"completed","failed","cancelled","uncertain","missing"},state)<0){Note("Previous cloud job "+state+" on server; waiting, this job starts after it ends");return false;}
+   }
+  }
+  ArchiveCloudReceipt(state,saved.Length==3?Path.Combine(Root,Path.GetFileName(saved[2])):null);return true;
+ }
+ static void ArchiveCloudReceipt(string state,string capture){
+  string receipt=Path.Combine(Root,"cloud-job.txt"),done=Path.Combine(Root,"cloud-completed.txt");
+  string archive=Path.Combine(Root,"Archived");Directory.CreateDirectory(archive);string tag="cloud-"+state+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+"-";
+  if(capture!=null)foreach(string f in new string[]{capture,capture+".progress"})if(File.Exists(f))File.Move(f,Path.Combine(archive,tag+Path.GetFileName(f)));
+  if(state=="completed"){if(File.Exists(done))File.Replace(receipt,done,null);else File.Move(receipt,done);}
+  else File.Move(receipt,Path.Combine(archive,tag+"cloud-job.txt"));
+  Note("Previous cloud job "+state+"; receipt archived, never resent");
+ }
+ // Network/server/auth trouble retries the same idempotent request instead of
+ // stopping; only a permanent rejection (rethrown) ends the job, never resent.
+ static CloudReceipt CloudRetry(CloudConfig c,string method,string id,byte[] body,string hash,string title){
+  while(true){
+   try{return CloudRequest(c,method,id,body,hash,title);}
+   catch(WebException e){int code=HttpCode(e);if(code==409||code==410||code==413||code==415||code==422||(code==404&&method=="GET"))throw;Note("Cloud unavailable ("+e.Message+"); retrying the same job, nothing sent twice");}
+   catch(InvalidDataException e){Note("Cloud response invalid ("+e.Message+"); retrying the same job");}
+   catch(System.Runtime.Serialization.SerializationException){Note("Cloud response invalid; retrying the same job");}
+   Thread.Sleep(CloudRetryMs);
+  }
+ }
  static bool CloudSelected(Job job,string file){
-  if(File.Exists(Path.Combine(Root,"cloud-job.txt")))return true;
+  string receipt=Path.Combine(Root,"cloud-job.txt");
+  if(File.Exists(receipt)&&File.ReadAllText(receipt).EndsWith("\n"+Path.GetFileName(file)))return true;
+  while(!SettleCloudReceipt())Thread.Sleep(CloudRetryMs);
   string done=Path.Combine(Root,"cloud-completed.txt");if(!File.Exists(done))return false;
   string saved=File.ReadAllText(done);if(!saved.EndsWith("\n"+Path.GetFileName(file)))return false;
   string hash=CloudHash(CloudPrepared(job));return saved==CloudId(file,hash)+"\n"+hash+"\n"+Path.GetFileName(file);
@@ -675,19 +726,29 @@ public static class Esp32CaptBridge {
  static void CloudSend(CloudConfig c,Job job,string file){
   byte[] bytes=CloudPrepared(job);string hash=CloudHash(bytes);string id=CloudId(file,hash);
   string receipt=Path.Combine(Root,"cloud-job.txt"),value=id+"\n"+hash+"\n"+Path.GetFileName(file);
-  if(File.Exists(receipt))Need(File.ReadAllText(receipt)==value,"Different unresolved cloud job; inspect cloud receipt");
-  else using(FileStream f=new FileStream(receipt,FileMode.CreateNew,FileAccess.Write,FileShare.Read)){byte[] b=System.Text.Encoding.UTF8.GetBytes(value);f.Write(b,0,b.Length);f.Flush(true);}
-  CloudReceipt r=CloudRequest(c,"PUT",id,bytes,hash,Path.GetFileNameWithoutExtension(file));
+  if(File.Exists(receipt)&&File.ReadAllText(receipt)!=value)while(!SettleCloudReceipt())Thread.Sleep(CloudRetryMs);
+  if(!File.Exists(receipt))using(FileStream f=new FileStream(receipt,FileMode.CreateNew,FileAccess.Write,FileShare.Read)){byte[] b=System.Text.Encoding.UTF8.GetBytes(value);f.Write(b,0,b.Length);f.Flush(true);}
+  CloudReceipt r;
+  try{r=CloudRetry(c,"PUT",id,bytes,hash,Path.GetFileNameWithoutExtension(file));}
+  catch(WebException e){int code=HttpCode(e);EndCloud(file,code==410?"missing":"rejected","Cloud rejected job (HTTP "+code+"); not resent");return;}
   while(true){
-   Need(r!=null&&r.schema==1&&r.station_id==c.station_id&&r.client_job_id==id&&r.sha256==hash,"Cloud receipt identity mismatch");
-   Need(System.Text.RegularExpressions.Regex.IsMatch(r.state??"",@"\A(queued|claimed|downloading|printing|waiting_printer|paused|uncertain|completed|failed|cancelled)\z"),"Invalid cloud state");
+   if(r==null||r.schema!=1||r.station_id!=c.station_id||r.client_job_id!=id||r.sha256!=hash){EndCloud(file,"mismatch","Cloud receipt identity mismatch; not resent");return;}
+   if(!System.Text.RegularExpressions.Regex.IsMatch(r.state??"",@"\A(queued|claimed|downloading|printing|waiting_printer|paused|uncertain|completed|failed|cancelled)\z")){EndCloud(file,"invalid","Invalid cloud state; not resent");return;}
    string note="Cloud "+r.state+(r.progress_known?" "+r.completed+"/"+r.total:"; progress unknown");Note(note);File.AppendAllText(file+".progress",note+"\r\n");
    if(r.state=="completed"){
     string done=Path.Combine(Root,"cloud-completed.txt");if(File.Exists(done))File.Replace(receipt,done,null);else File.Move(receipt,done);return;
    }
-   Need(r.state!="failed"&&r.state!="cancelled"&&r.state!="uncertain","Cloud job stopped; inspect server before retry");
-   Thread.Sleep(2000);r=CloudRequest(c,"GET",id,null,hash,"");
+   if(r.state=="failed"||r.state=="cancelled"||r.state=="uncertain"){EndCloud(file,r.state,"Cloud job "+r.state+" on server; not resent");return;}
+   Thread.Sleep(2000);
+   try{r=CloudRetry(c,"GET",id,null,hash,"");}
+   catch(WebException e){int code=HttpCode(e);EndCloud(file,code==404||code==410?"missing":"rejected","Cloud job status unavailable (HTTP "+code+"); not resent");return;}
   }
+ }
+ // The job ends without resend; the caller retires its capture as for a completed job.
+ static void EndCloud(string file,string state,string message){
+  string archive=Path.Combine(Root,"Archived");Directory.CreateDirectory(archive);
+  File.Move(Path.Combine(Root,"cloud-job.txt"),Path.Combine(archive,"cloud-"+state+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+"-cloud-job.txt"));
+  File.AppendAllText(file+".progress",message+"\r\n");Note(message);
  }
 
  static void Send(string file) {
@@ -805,10 +866,15 @@ public static class Esp32CaptBridge {
     Need(args.Length==0,"Unsupported arguments");
     ArchiveEmptyCaptures(Root);
     Thread monitor=new Thread(MonitorPrinter);monitor.IsBackground=true;monitor.Start();monitorStarted=true;
-    if(File.Exists(Path.Combine(Root,"cloud-job.txt"))){
-     string[] captures=Directory.GetFiles(Root,"*.capt");Need(captures.Length==1,"Cloud receipt requires exactly one retained capture");
-     Send(captures[0]);File.Delete(captures[0]);File.Delete(captures[0]+".progress");
+    string cloudReceipt=Path.Combine(Root,"cloud-job.txt");
+    if(File.Exists(cloudReceipt)){
+     // Its own capture resumes the same idempotent upload: the server dedups by ID.
+     string[] saved=File.ReadAllText(cloudReceipt).Split('\n');string own=saved.Length==3?Path.Combine(Root,Path.GetFileName(saved[2])):null;
+     CloudConfig cloud=null;try{cloud=ReadCloud();}catch(Exception){}
+     if(own!=null&&File.Exists(own)&&cloud!=null){Send(own);File.Delete(own);File.Delete(own+".progress");}
     }
+    // Any other old receipt: ask the server; archived once ended, waits while it runs.
+    while(!SettleCloudReceipt())Thread.Sleep(CloudRetryMs);
     Need(!File.Exists(Pending) && Directory.GetFiles(Root,"*.capt").Length==0,"Uncertain previous job; inspect bridge folder. Status monitor remains active.");
     TcpListener listener=new TcpListener(IPAddress.Loopback,__LOCAL_PORT__);listener.Start(1);Note("Ready on localhost:__LOCAL_PORT__");
     while(true){string file=Path.Combine(Root,DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff")+".capt");
@@ -840,13 +906,13 @@ if (Test-Path -LiteralPath $CloudConfig) {
  if ($cloudBytes.Length -gt 4096) {throw 'Cloud configuration too large'}
  $cloud=[Text.Encoding]::UTF8.GetString($cloudBytes) | ConvertFrom-Json
  if ($cloud.schema -ne 1 -or $cloud.station_id -cne $stationId -or $cloud.token -cnotmatch '\A[A-Za-z0-9_-]{32,256}\z') {throw 'Invalid cloud client configuration'}
- if (Test-Path "$root\cloud-job.txt") {throw 'Unresolved cloud job; configuration was not changed'}
- [IO.File]::WriteAllText((Join-Path $root 'cloud.json'),($cloud | ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+ # Keep the credential that uploaded an old receipt: the new bridge asks the server with it.
+ if ((Test-Path "$root\cloud-job.txt") -and (Test-Path "$root\cloud.json")) {Write-Warning 'Previous cloud job not settled yet; kept current cloud credential. The bridge settles it automatically.'}
+ else {[IO.File]::WriteAllText((Join-Path $root 'cloud.json'),($cloud | ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))}
 }
 # Automatic trusted-LAN enrollment. Verifier and cloud token never cross LAN.
 if (!(Test-Path "$root\cloud.json")) {
  try {
-  if (Test-Path "$root\cloud-job.txt") {throw 'Unresolved cloud job'}
   $record=Join-Path $root 'enrollment.json'
   if (Test-Path $record) {$enrollment=Get-Content -Raw $record | ConvertFrom-Json} else {
    $random=New-Object byte[] 48
@@ -909,7 +975,7 @@ $info.pMonitorName=$null
 $info.pDefaultDataType='RAW'
 if (!(Get-PrinterDriver -Name $driverName -ErrorAction SilentlyContinue) -and ![EspRenderDriver]::Add($null,3,[ref]$info,0x18)) { throw (New-Object ComponentModel.Win32Exception([Runtime.InteropServices.Marshal]::GetLastWin32Error())) }
 $task=Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-if (@(Get-Printer | Where-Object { $_.PortName -eq $portName -and $_.JobCount -ne 0 }).Count) { throw 'A new print job arrived during setup. Existing bridge was not stopped.' }
+if (!$bridgeStopped -and @(Get-Printer | Where-Object { $_.PortName -eq $portName -and $_.JobCount -ne 0 }).Count) { throw 'A new print job arrived during setup. Existing bridge was not stopped.' }
 if ($task) { Stop-ScheduledTask -TaskName $taskName; Start-Sleep -Seconds 1 }
 Move-Item -Force $staged "$root\bridge.exe"
 & icacls.exe "$root\*" /reset /T /Q | Out-Null
@@ -926,8 +992,9 @@ for($i=0;$i -lt 10;$i++) {
 if (!$ready) {
  $note=Get-Content "$root\status.txt" -Raw -ErrorAction SilentlyContinue
  $running=Get-ScheduledTask -TaskName $taskName
- if (!$unresolved -or $running.State -ne 'Running' -or $note -notmatch '\bSTOPPED:.*Uncertain previous job') { Write-Host $note;throw 'Bridge did not start.' }
- Write-Warning 'Bridge updated and status monitor running. Print listener intentionally blocked by the preserved uncertain job.'
+ if ($running.State -eq 'Running' -and $note -match 'previous cloud job' -and $note -notmatch '\bSTOPPED:') { Write-Warning 'Bridge waits for the previous cloud job to end on the server; it never resends it and starts printing automatically.' }
+ elseif (!$unresolved -or $running.State -ne 'Running' -or $note -notmatch '\bSTOPPED:.*Uncertain previous job') { Write-Host $note;throw 'Bridge did not start.' }
+ else { Write-Warning 'Bridge updated and status monitor running. Print listener intentionally blocked by the preserved uncertain job.' }
 }
 if($ready){$unresolved=(Test-Path "$root\pending.txt") -or @(Get-ChildItem "$root\*.capt" -ErrorAction SilentlyContinue).Count -gt 0}
 if (!$port) { Add-PrinterPort -Name $portName -PrinterHostAddress '127.0.0.1' -PortNumber $localPort }

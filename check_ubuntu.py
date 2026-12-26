@@ -37,14 +37,14 @@ assert "client_os=>'linux'" in backend and "'/var/lib/esp32printer'" in backend
 with tempfile.TemporaryDirectory() as tmp:
  old=Path(tmp)/'cache';new=Path(tmp)/'lib';old.mkdir()
  (old/'cloud.json').write_text('credential');(old/'enrollment.json').write_text('identity')
- (old/'cloud-completed.json').write_text('receipt')
+ (old/'cloud-completed.json').write_text('receipt');(old/'cloud-job.json').write_text('cloud receipt migrates; backend asks server')
  (old/'pending.txt').touch()
  try:installer.migrate_state(old,new)
  except ValueError:pass
  else:raise AssertionError('Migrated unresolved job')
  assert not new.exists();(old/'pending.txt').unlink()
  installer.migrate_state(old,new)
- for name in ('cloud.json','enrollment.json','cloud-completed.json'):assert (new/name).read_bytes()==(old/name).read_bytes()
+ for name in ('cloud.json','enrollment.json','cloud-completed.json','cloud-job.json'):assert (new/name).read_bytes()==(old/name).read_bytes()
  assert (new/'cloud.json').stat().st_mode&0o777==0o600 and new.stat().st_mode&0o777==0o700
  (new/'cloud.json').write_text('keep existing');installer.migrate_state(old,new)
  assert (new/'cloud.json').read_text()=='keep existing'

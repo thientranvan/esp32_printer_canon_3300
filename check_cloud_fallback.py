@@ -33,15 +33,20 @@ no warnings 'redefine';*cloud_request=sub {
   open(my $f,'<',$file) or die;binmode($f);my $body=do{local $/;<$f>};close($f);die 'raster mutated' unless $body eq $bytes && $actual eq $hash;
   if($drop-- >0){die 'lost upload response';}
  }
- return {schema=>1,station_id=>$stationId,client_job_id=>$id,sha256=>$hash,state=>'completed'};
+ return {schema=>1,station_id=>$stationId,client_job_id=>$id,sha256=>$hash,state=>$main::mockState//'completed'};
 };
-my $c=cloud_config();eval {cloud_print($c,\@pages,2,3,1,'')};die 'drop not retained' unless $@ && -e "$cache/cloud-job.json";
-cloud_print($c,\@pages,2,3,1,'');die 'ID changed' unless $ids[0] eq $ids[1];die 'receipt retained after success' if -e "$cache/cloud-job.json";die 'completed retry route' unless cloud_was_selected(\@pages,2,3,1);
+# A lost upload response retries in-process with the same ID; the queue never stops.
+my $c=cloud_config();cloud_print($c,\@pages,2,3,1,'');die 'ID changed' unless @ids==2 && $ids[0] eq $ids[1] && "@slept" eq '15';die 'receipt retained after success' if -e "$cache/cloud-job.json";die 'completed retry route' unless cloud_was_selected(\@pages,2,3,1);
 $ARGV[0]='286';die 'new job forced to cloud' if cloud_was_selected(\@pages,2,3,1);$ARGV[0]='285';
+# Server ends the job: archive receipt, end CUPS job (exit 5), queue stays enabled; a CUPS retry is never resent.
+$main::mockState='cancelled';$ARGV[0]='287';eval{cloud_print($c,\@pages,2,3,1,'')};
+opendir(my $d,$cache);my @gone=grep{/\Acloud-cancelled-287-/}readdir($d);closedir($d);
+die 'cancelled job not archived' unless $@=~/^Not resent:/ && @gone==1 && !-e "$cache/cloud-job.json";
+eval{cloud_was_selected(\@pages,2,3,1)};die 'cancelled job resent on retry' unless $@=~/^Not resent:/;$main::mockState=undef;$ARGV[0]='285';
 my @big=([$p,['x' x (4*1024*1024)]]);eval{cloud_prepare(\@big,1,1,1)};die 'limit' unless $@;
-print "PASS: Perl CAPT conversion, options, stable receipt after lost response, cleanup, limits\n";
+print "PASS: Perl CAPT conversion, options, lost response retried in-process with same ID, cleanup, limits\n";
 '''
- f=folder/'test.pl';f.write_text(source+test)
+ f=folder/'test.pl';f.write_text('BEGIN{*CORE::GLOBAL::sleep=sub{push @main::slept,@_}}\nour @slept;\n'+source+test)
  subprocess.run(['perl',str(f),tmp],check=True,timeout=15)
  data=(folder/'test.espjob').read_bytes()
  validator=folder/'validate.cpp';validator.write_text('''#include "station/prepared_job.h"
@@ -73,11 +78,13 @@ extra=r'''
 # Replace only network boundary: test actual receipt persistence/retry/route code.
 start=cs.index(' static CloudReceipt CloudRequestOnce(');end=cs.index(' static string CloudId(',start)
 cs=cs[:start]+r'''
- static List<string> cloudIds=new List<string>();static bool loseResponse=true;
+ static List<string> cloudIds=new List<string>(),cloudMethods=new List<string>();static bool loseResponse=true;
+ static string[] fakeStates={"completed"};static int fakeIndex=0,fakeHttp=0;
  static CloudReceipt CloudRequestOnce(CloudConfig c,string method,string id,byte[] body,string hash,string title){
-  Need(File.Exists(Path.Combine(Root,"cloud-job.txt")),"Receipt must precede upload");cloudIds.Add(id);
+  Need(File.Exists(Path.Combine(Root,"cloud-job.txt")),"Receipt must precede upload");cloudIds.Add(id);cloudMethods.Add(method);
   if(loseResponse){loseResponse=false;throw new WebException("Lost upload response");}
-  return new CloudReceipt{schema=1,station_id=c.station_id,client_job_id=id,sha256=hash,state="completed"};
+  if(fakeHttp!=0){WebException e=new WebException("HTTP "+fakeHttp);e.Data["http"]=fakeHttp;throw e;}
+  return new CloudReceipt{schema=1,station_id=c.station_id,client_job_id=id,sha256=hash,state=fakeStates[Math.Min(fakeIndex++,fakeStates.Length-1)]};
  }
 '''+cs[end:]
 extra+=r'''
@@ -103,6 +110,35 @@ extra+=r'''
   File.WriteAllText(Path.Combine(Root,"capture.capt"),"placeholder");
   Need(!File.Exists(Path.Combine(Root,"cloud-job.txt"))&&File.Exists(Path.Combine(Root,"cloud-completed.txt")),"Receipt finalization failed");
   Console.WriteLine("PASS: C# lost PUT response retries same ID, durable receipt, completed/new route selection");
+  // Old receipt of another capture: the server decides; never resent, never STOPPED.
+  CloudRetryMs=1;string receiptPath=Path.Combine(Root,"cloud-job.txt"),archiveDir=Path.Combine(Root,"Archived"),oldCapture=Path.Combine(Root,"old.capt");
+  File.WriteAllText(Path.Combine(Root,"cloud.json"),"{\"schema\":1,\"station_id\":\"esp32-1051db78a8fc\",\"token\":\""+new string('t',48)+"\"}");
+  string oldReceipt="client-"+new string('a',48)+"\n"+new string('b',64)+"\nold.capt";
+  Func<string,int> archivedCount=delegate(string state){return Directory.Exists(archiveDir)?Directory.GetFiles(archiveDir,"cloud-"+state+"-*cloud-job.txt").Length:0;};
+  foreach(string running in new string[]{"queued","printing","waiting_printer","paused"}){
+   File.WriteAllText(receiptPath,oldReceipt);fakeStates=new string[]{running};fakeIndex=0;
+   Need(!SettleCloudReceipt()&&File.ReadAllText(receiptPath)==oldReceipt,"Running old job must keep receipt: "+running);
+  }
+  foreach(int code in new int[]{401,403,409}){fakeHttp=code;Need(!SettleCloudReceipt()&&File.Exists(receiptPath),"HTTP "+code+" must keep receipt");}
+  foreach(int code in new int[]{404,410}){fakeHttp=code;File.WriteAllText(oldCapture,"old");File.WriteAllText(receiptPath,oldReceipt);
+   Need(SettleCloudReceipt()&&!File.Exists(receiptPath)&&!File.Exists(oldCapture),"Missing old job must archive receipt and capture: "+code);}
+  fakeHttp=0;Need(archivedCount("missing")==2&&Directory.GetFiles(archiveDir,"cloud-missing-*old.capt").Length==2,"Archive must keep old capture");
+  foreach(string ended in new string[]{"failed","cancelled","uncertain"}){File.WriteAllText(receiptPath,oldReceipt);fakeStates=new string[]{ended};fakeIndex=0;
+   Need(SettleCloudReceipt()&&!File.Exists(receiptPath)&&archivedCount(ended)==1,"Ended old job must archive: "+ended);}
+  File.WriteAllText(receiptPath,oldReceipt);fakeStates=new string[]{"completed"};fakeIndex=0;
+  Need(SettleCloudReceipt()&&File.ReadAllText(Path.Combine(Root,"cloud-completed.txt"))==oldReceipt,"Completed old job must finalize");
+  File.Move(Path.Combine(Root,"cloud.json"),Path.Combine(Root,"cloud.off"));File.WriteAllText(receiptPath,oldReceipt);
+  Need(SettleCloudReceipt()&&archivedCount("unverifiable")==1,"No credential: archive, never resend");File.Move(Path.Combine(Root,"cloud.off"),Path.Combine(Root,"cloud.json"));
+  // New job behind a running receipt waits, then takes LAN (not cloud) once it ends.
+  File.WriteAllText(receiptPath,oldReceipt);fakeStates=new string[]{"printing","printing","completed"};fakeIndex=0;cloudMethods.Clear();
+  Need(!CloudSelected(parsed,Path.Combine(Root,"next.capt"))&&!File.Exists(receiptPath)&&cloudMethods.Count==3&&!cloudMethods.Contains("PUT"),"New job must wait then route normally");
+  // Server ends this job: archive its receipt, return without STOPPED or resend.
+  foreach(string ended in new string[]{"cancelled","failed","uncertain"}){
+   fakeStates=new string[]{ended};fakeIndex=0;cloudMethods.Clear();string capture=Path.Combine(Root,"ended-"+ended+".capt");
+   CloudSend(cloud,parsed,capture);Need(!File.Exists(receiptPath)&&cloudMethods.Count==1&&File.ReadAllText(capture+".progress").Contains("not resent"),"Ended cloud job must not stop bridge: "+ended);
+  }
+  fakeHttp=409;CloudSend(cloud,parsed,Path.Combine(Root,"rejected.capt"));fakeHttp=0;Need(!File.Exists(receiptPath)&&archivedCount("rejected")==1,"Rejected upload must end without resend");
+  Console.WriteLine("PASS: C# old receipt settled by server state (running/auth kept, ended/404/410/no credential archived with capture), ended or rejected job never stops bridge or resends");
 '''
 
 cs=cs.replace('  Console.WriteLine("PASS: parser,',extra+'  Console.WriteLine("PASS: parser,')
