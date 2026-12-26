@@ -165,6 +165,10 @@ nên nới chờ thêm 4 phút (counter, target, decoded, started, exiting, comp
 started không tiến 10 s (side, band, decoded, started, exiting, completed; sau đó
 chờ thêm 1 mặt completed, lỗi thì `engine_failure.stage=raster_stall`). `count` là số lần lặp liên tiếp
 giống hệt; `at_ms` là lần đầu. Chỉ RAM, mất khi khởi động lại; chỉ dùng chẩn đoán.
+Từ 2026122602: tờ mới (mặt sau duplex hoặc trang một mặt) chỉ được gửi raster khi tờ
+trước đã ra (`exiting`); quá 60 s (+4 phút nếu tạm dừng) thì `engine_failure.stage=sheet_out_wait`.
+`cloud.wait_reason=printer_power_cycle`: CAPT bulk timeout kéo dài 2 phút trong lúc chờ phục hồi;
+máy in cần tắt/bật một lần, trạm tự in tiếp từ tờ đã xác nhận. Trước 2 phút vẫn là `capt_transport`.
 
 `capt.frame_hex` là toàn bộ frame A0A8 quan sát gần nhất, gồm header little-endian
 opcode/length 4 byte; `age_ms` là tuổi mẫu. Idle cloud có truy vấn A0A8 khi chiếm USB

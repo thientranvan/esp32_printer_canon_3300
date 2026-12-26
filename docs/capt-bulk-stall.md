@@ -74,3 +74,33 @@ Cassette 1 có giấy, transport.failures=0, cloud idle, heartbeat 200.
 Máy in hồi phục sau power-cycle; điều này chưa chứng minh nguyên nhân
 bulk stall đầu tiên hoặc nghiệm thu biện pháp giảm backlog/timeout mới.
 Đã đề nghị thử lệnh mới 6–10 trang cùng chế độ hai mặt; không tự phát lại 68 mặt.
+
+## 26/12/2026: chặn gửi tờ mới khi tờ trước đang in (2026122602)
+
+Máy 1, FW 2026122601, job_8a1a5839 (đề 15483, 104 mặt, 2 mặt, nup 2). Event ring
+(base phiên 10): `16/15/15/14` → `16/16/15/15` (mặt 26 = mặt trước tờ 13 bắt đầu in) →
+`17/16/15/15` lúc 4810846 (mặt 27 = mặt sau tờ 14 đang nhận). 30 s sau C0A0 band 57
+offset 0 timeout 263, `actual_bytes=0`: máy in không nhận byte nào, không cắt giữa gói.
+Sau đó mọi A0A8 (4 byte) đều timeout trên OUT 0x01, 250 lần, `usb_responsive=true`,
+SOFT_RESET STALL. Mặt 26 không bao giờ `exiting`. Người dùng thấy một trang vỡ bố cục,
+một trang trắng, máy in đứng tới khi tắt/bật. Máy 2 cùng tài liệu cần tắt/bật nhiều lần.
+
+Mọi lần C0A0 NAK có log (Máy 1 24–26/12, Máy 3 24/12) cùng một mẫu: raster tờ mới
+đang gửi trong lúc mặt trước của tờ trước đã started mà chưa exiting. captdriver
+(LBP2900) chỉ gửi trang sau khi `page_out == page_decoding` và ghi chú dùng
+`page_printing` gây in lệch. Cửa sổ cũ (completed ≥ N−2, bản 2026112901 dùng exiting ≥ N−2)
+vẫn cho phép mẫu này.
+
+Sửa:
+- Tờ mới (mặt `flag 4` hoặc trang một mặt) chờ `exiting ≥ N−1` trước D0A9/C0A0. Mặt trước
+  cùng tờ vẫn gửi ngay sau mặt sau, để có dữ liệu trước khi tờ quay lại từ bộ đảo mặt
+  (20/12 tờ ra thiếu mặt trước khi dữ liệu mặt trước trễ). Ước tính chậm thêm khoảng
+  thời gian truyền một mặt (~1 s) mỗi tờ; chưa đo trên giấy.
+- Khi đã treo: bằng chứng cho thấy phần mềm không gỡ được. Bulk OUT NAK cả lệnh 4 byte,
+  SOFT_RESET STALL, 25/12 treo 14 giờ, 02/11 rút/cắm cáp USB vẫn hỏng (enumerate lỗi)
+  tới khi tắt/bật máy in. Sau 2 phút bulk timeout, trạm báo `printer_power_cycle`: tắt/bật
+  máy in một lần, không tắt ESP. Trạm giữ checkpoint và tự in tiếp từ tờ chưa xác nhận
+  (epoch USB mới), không in lại tờ đã xác nhận. Tờ đang dở lúc treo thành tờ phế.
+  Tự động hoàn toàn cần phần cứng ngắt nguồn máy in (relay/ổ cắm thông minh), chưa làm.
+- `check_cloud.py` kiểm: không D0A9/C0A0 của tờ mới khi tờ trước chưa ra, trang một mặt
+  cũng vậy, lỗi `sheet_out_wait` không gửi thêm raster. Chưa thử trên phần cứng.

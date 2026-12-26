@@ -531,6 +531,12 @@ static bool cloudPrint(const Prepared::Job &job,unsigned base=0) {
     // widen only after real USB traces establish the printer's buffer credits.
     ++number;
     if(number>2 && !cloudWait(3,number-2,60000))return cloudPrintFailed("pipeline_wait",base+number,side.page+1,0,0,number-2);
+    // A new sheet waits until the previous sheet is out (page_out). Every C0A0
+    // NAK on 2026122002/2026122601 (Máy 1 24-26/12, Máy 3 24/12) streamed it
+    // while the previous front printed; captdriver also waits page_out. The
+    // same sheet's front still follows its back, before it returns from duplex.
+    if(number>1 && side.flag!=2 && !cloudWait(2,number-1,60000))
+      return cloudPrintFailed("sheet_out_wait",base+number,side.page+1,0,0,number-1);
     if(!cloudCheckpoint())return false;
     const auto &page=job.pages[side.page];uint8_t params[64];memcpy(params,page.parameters,64);
     params[8]=2;params[9]=(params[9]&~6)|side.flag;params[10]=1;params[40]=1;
@@ -658,8 +664,14 @@ static void cloudTask(void *) {
             while(!ready){
               control=jobSnapshot();if(!strcmp(control.request,"cancel_requested"))break;
               auto usb=readUSB();
-              if(!captFresh()&&captLastError.load()==ESP_ERR_TIMEOUT)
-                cloudState("waiting_printer","USB/CAPT bulk timed out; physical printer fault not verified; waiting for transport recovery","capt_transport");
+              // A wedged LBP3300 NAKs all bulk OUT, STALLs class reset and
+              // stayed so until power-cycled (02/11 replug, 25/12, 26/12).
+              // ponytail: say so after 2 min; add relay control for auto power-cycle.
+              if(!captFresh()&&captLastError.load()==ESP_ERR_TIMEOUT){
+                bool wedged=uint32_t(millis()-recoveryAt)>=120000;
+                cloudState("waiting_printer",wedged?"Printer stopped accepting USB/CAPT data for 2 min and rejects USB reset; power-cycle the printer once, printing resumes from the last confirmed sheet":
+                  "USB/CAPT bulk timed out; physical printer fault not verified; waiting for transport recovery",wedged?"printer_power_cycle":"capt_transport");
+              }
               // ponytail: one class reset per interruption; unsupported/reset
               // failures stay visible instead of cycling USB power indefinitely.
               if(!repairRequested&&!cloudPreflight&&usb.connected&&usb.responsive&&!usb.recovering&&
