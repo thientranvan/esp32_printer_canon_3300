@@ -109,7 +109,8 @@ def main():
         if old.returncode==0 and not old.stdout.strip().endswith('/'+station):raise ValueError('Queue belongs to another device')
     migrate_state(Path('/var/cache/cups/esp32printer')/station,cache)
     print('Installing:',name,host,station,flush=True)
-    run('apt-get','update')
+    # A dead third-party repo (e.g. 404) must not block; install below still fails loudly.
+    if subprocess.run(['apt-get','update']).returncode:print('Warning: apt-get update failed; using cached package lists.',flush=True)
     run('apt-get','install','-y','cups','cups-client','cups-filters','cups-ipp-utils','python3',
         'poppler-utils','python3-pil','bubblewrap','build-essential','curl','perl','ca-certificates')
     with tempfile.TemporaryDirectory(prefix='esp32-install-') as temp:
