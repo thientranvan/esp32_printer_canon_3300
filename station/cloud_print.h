@@ -358,7 +358,8 @@ static bool cloudPollPaper(bool force=false) {
   queriedAt=millis();return true;
 }
 static bool cloudCounters(unsigned *c) {
-  uint32_t waitStart=millis(),clearAt=0;bool waited=false,cleared=false;
+  uint32_t waitStart=millis();bool waited=false;
+  static bool clearSent=false; // per fault episode, across calls
   while(true){
     if(!strcmp(jobSnapshot().request,"cancel_requested"))return false;
     if(!cloudCommand(0xA0A8)||Prepared::u16(cloudBuffer+2)<40)return false;
@@ -382,10 +383,15 @@ static bool cloudCounters(unsigned *c) {
     // ponytail: cloud session only; LAN CAPT driver owns its recovery commands.
     bool clearError=cloudBuffer[13]&0x4f;
     bool clearMisprint=misprint&&!(cloudBuffer[12]&4);
+    // One clear per fault episode, only with the engine stopped: no 0x84
+    // processing bits, and no sheet in the path unless a jam/paper/misprint
+    // flag says it stopped there. Repeated clears preceded USB loss (Máy 2,
+    // 26/12). The episode ends when the bits drop; opening the cover re-arms.
+    if(!(clearError||clearMisprint)||flags.cover)clearSent=false;
+    bool idle=!(cloudBuffer[12]&0x84)&&((c[1]==c[3]&&c[2]==c[3])||flags.jam||flags.paper||misprint);
     if(cloudTracking&&j.printerSession&&j.sessionEpoch==printerEpoch.load()&&
-       !flags.service&&!flags.cover&&paper==1&&(clearError||clearMisprint)&&
-       (!cleared||uint32_t(millis()-clearAt)>=1000)){
-      clearAt=millis();cleared=true;
+       !flags.service&&!flags.cover&&paper==1&&(clearError||clearMisprint)&&idle&&!clearSent){
+      clearSent=true;
       if((clearError&&!cloudCommand(0xE0A2))||(clearMisprint&&!cloudCommand(0xE0A3)))return false;
       // Re-read status; an ACK alone never means paper is available or ready.
     }

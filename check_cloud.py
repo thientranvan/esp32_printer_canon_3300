@@ -198,7 +198,7 @@ static void jobProgress(unsigned,unsigned n){currentJob.completed=n;}
 static void jobRecoveryProgress(const PrintRecovery::Checkpoint &p){currentJob.completed=p.confirmed;}
 static void cloudState(const char *,const char * = "",const char * = ""){}
 static void cloudHeartbeat(){}
-static bool cancelOnWait=false,latched=false,rejectClear=false,latchedJam=false;
+static bool cancelOnWait=false,latched=false,rejectClear=false,latchedJam=false,errorOnly=false,busy=false;
 static bool cloudPollPaper(){return true;}
 static int captPaperPresent(unsigned n){assert(n==1);return 1;}
 static unsigned queries=0,serviceQueries=0,errorClears=0,misprintClears=0;
@@ -207,7 +207,7 @@ static void vTaskDelay(unsigned n){tick+=n;if(cancelOnWait)strcpy(currentJob.req
 static void put16(uint8_t *p,unsigned n){p[0]=n;p[1]=n>>8;}
 static bool cloudCommand(unsigned op){
  if(op==0xA2A2){++serviceQueries;return true;}
- if(op==0xE0A2){assert(queries>=4);++errorClears;return !rejectClear;}
+ if(op==0xE0A2){assert(queries>=4);++errorClears;if(!rejectClear)errorOnly=false;return !rejectClear;}
  if(op==0xE0A3){assert(queries>=4);++misprintClears;if(!rejectClear)latched=false;return !rejectClear;}
  assert(op==0xA0A8);memset(cloudBuffer,0,sizeof(cloudBuffer));put16(cloudBuffer+2,60);
  ++queries;
@@ -217,6 +217,7 @@ static bool cloudCommand(unsigned op){
  if(queries==4)put16(cloudBuffer+12,0x4000);
  if(latched){put16(cloudBuffer+12,0x4000);put16(cloudBuffer+16,Prepared::u16(cloudBuffer+16)|0x80|(latchedJam?0x100:0));}
  for(int i=0;i<4;++i)put16(cloudBuffer+18+i*2,2);
+ if(errorOnly)cloudBuffer[13]=0x01;if(busy)put16(cloudBuffer+20,3);
  return true;
 }
 '''
@@ -235,6 +236,12 @@ int main(){
  // Rejected acknowledgement cannot produce a false Ready or replay.
  latched=true;rejectClear=true;assert(!cloudCounters(c));assert(errorClears==2&&misprintClears==1);
  latched=false;rejectClear=false;
+ // Latched ClearError bit (not blocking): none while a sheet is in the path,
+ // at most one E0A2 per episode across calls, re-armed after the bits drop.
+ assert(cloudCounters(c));errorOnly=busy=true;unsigned clears=errorClears;assert(cloudCounters(c)&&errorClears==clears);
+ busy=false;rejectClear=true;assert(!cloudCounters(c)&&errorClears==clears+1);rejectClear=false;
+ assert(cloudCounters(c)&&cloudCounters(c)&&errorClears==clears+1);
+ errorOnly=false;assert(cloudCounters(c));errorOnly=true;assert(cloudCounters(c)&&errorClears==clears+2&&!errorOnly);
  // AirPrint uses LAN source for existing server controls but shares this counter engine.
  strcpy(currentJob.source,"lan");ippBusy.value=true;currentJob.completed=0;queries=10;
  assert(cloudCounters(c)&&currentJob.completed==2);ippBusy.value=false;strcpy(currentJob.source,"cloud");
