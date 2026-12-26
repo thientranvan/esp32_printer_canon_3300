@@ -102,21 +102,34 @@ sub cloud_prepare {
       substr($params,40,1,chr(1)); # Same cassette normalization as LAN engine.
       $data.=$params.pack('V',scalar(@$bands));
       for my $band (@$bands){fail('Invalid cloud band') unless length($band);$data.=pack('V',length($band)).$band;}
-      $count+=@$bands;fail('Cloud job exceeds 4096 bands / 4 MiB') if $count>4096||length($data)>4*1024*1024;
+      $count+=@$bands;fail('Not resent: one sheet exceeds cloud 4096 bands / 4 MiB') if $count>4096||length($data)>4*1024*1024;
     }
     return $data;
 }
-sub cloud_identity {
+# ESP holds one artifact in PSRAM (<=4096 bands, 4 MiB). Larger jobs go as
+# consecutive cloud jobs of whole sheets, so duplex pairs stay together; collated
+# copies repeat all parts per copy. Returns [id,hash,\data]; one part keeps the
+# unsplit identity.
+sub cloud_parts {
     my ($pages,$copies,$duplex,$collate)=@_;require Digest::SHA;
-    my $data=cloud_prepare($pages,$copies,$duplex,$collate);my $hash=Digest::SHA::sha256_hex($data);
-    return ('client-'.substr(Digest::SHA::sha256_hex(join("\0",$stationId,$ARGV[0],$hash)),0,48),$hash,$data);
+    my $step=$duplex>1?2:1;my @chunks;my ($bands,$bytes)=(0,16);
+    for(my $i=0;$i<@$pages;$i+=$step){
+      my $end=$i+$step-1;$end=$#$pages if $end>$#$pages;my @sheet=@$pages[$i..$end];
+      my ($b,$n)=(0,0);for(@sheet){$b+=@{$_->[1]};$n+=68;$n+=4+length for @{$_->[1]};}
+      if(!@chunks||$bands+$b>4096||$bytes+$n>4*1024*1024){push @chunks,[];($bands,$bytes)=(0,16);}
+      push @{$chunks[-1]},@sheet;$bands+=$b;$bytes+=$n;
+    }
+    my $repeat=@chunks>1&&$collate&&$copies>1;
+    my @data=map{cloud_prepare($_,$repeat?1:$copies,$duplex,$collate)}@chunks;my @hash=map{Digest::SHA::sha256_hex($_)}@data;
+    my @order=$repeat?((0..$#chunks)x$copies):(0..$#chunks);my $k=0;
+    return map{my @part=@order>1?('part',$k++):();['client-'.substr(Digest::SHA::sha256_hex(join("\0",$stationId,$ARGV[0],$hash[$_],@part)),0,48),$hash[$_],\$data[$_]]}@order;
 }
 sub cloud_was_selected {
     my ($pages,$copies,$duplex,$collate)=@_;
     while(-e "$cache/cloud-job.json"){
       # The receipt's own CUPS job resumes the same idempotent upload.
       my $r=read_receipt("$cache/cloud-job.json");
-      if($r && ($r->{spool_id}//'') eq $ARGV[0] && eval{cloud_config()}){my ($id)=eval{cloud_identity($pages,$copies,$duplex,$collate)};return 1 if $id && $id eq $r->{id};}
+      if($r && ($r->{spool_id}//'') eq $ARGV[0] && eval{cloud_config()}){return 1 if grep{$_->[0] eq $r->{id}}eval{cloud_parts($pages,$copies,$duplex,$collate)};}
       my $state=reconcile_cloud();last unless -e "$cache/cloud-job.json";
       print STDERR "INFO: Waiting for previous cloud job (server: ".($state||'unknown')."); this job starts after it ends, nothing resent\n";
       sleep 10;
@@ -126,7 +139,7 @@ sub cloud_was_selected {
     require JSON::PP;open(my $f,'<',"$cache/cloud-completed.json") or fail('Cannot read completed cloud receipt');
     my $r=eval {JSON::PP::decode_json(do{local $/;<$f>})};close($f);fail('Invalid completed cloud receipt') unless $r;
     return 0 unless ($r->{spool_id}//'') eq $ARGV[0];
-    my ($id)=cloud_identity($pages,$copies,$duplex,$collate);return ($r->{id}//'') eq $id;
+    return scalar grep{$_->[0] eq ($r->{id}//'')}cloud_parts($pages,$copies,$duplex,$collate);
 }
 sub read_receipt {
     my ($path)=@_;require JSON::PP;return unless -f $path && -s $path<=4096;
@@ -158,8 +171,8 @@ sub reconcile_cloud {
 sub cloud_ended_retry {
     my ($pages,$copies,$duplex,$collate)=@_;my $spool=$ARGV[0]//'';return unless $spool=~/\A[0-9]+\z/;
     opendir(my $d,$cache) or return;my @old=grep{/\Acloud-[a-z]+-\Q$spool\E(?:-[0-9]+-[0-9]+)?\.json\z/}readdir($d);closedir($d);
-    return unless @old;my ($id)=eval{cloud_identity($pages,$copies,$duplex,$collate)};return unless $id;
-    for my $name(@old){my $r=read_receipt("$cache/$name");return $1 if $r && $r->{id} eq $id && $name=~/\Acloud-([a-z]+)-/;}
+    return unless @old;my %ids=map{$_->[0]=>1}eval{cloud_parts($pages,$copies,$duplex,$collate)};return unless %ids;
+    for my $name(@old){my $r=read_receipt("$cache/$name");return $1 if $r && $ids{$r->{id}} && $name=~/\Acloud-([a-z]+)-/;}
     return;
 }
 # Network/server/auth trouble retries the same idempotent request; it never stops
@@ -178,25 +191,31 @@ sub cloud_retry {
 sub cloud_print {
     my ($c,$pages,$copies,$duplex,$collate,$raw)=@_;
     require Digest::SHA;require JSON::PP;
-    my ($id,$hash,$data)=cloud_identity($pages,$copies,$duplex,$collate);
-    my $receipt="$cache/cloud-job.json";
+    my @parts=cloud_parts($pages,$copies,$duplex,$collate);
+    my $receipt="$cache/cloud-job.json";my $start=0;
+    # One part at a time: the open receipt, else the completed one, names where to resume.
     if(-e $receipt){
-      open(my $f,'<',$receipt) or fail('Cannot read cloud receipt');my $r=eval{JSON::PP::decode_json(do{local $/;<$f>})};close($f);
-      fail('Unresolved different cloud job; inspect cloud-job.json') unless $r&&($r->{id}//'') eq $id&&($r->{sha256}//'') eq $hash;
-    }else{
-      sysopen(my $f,$receipt,O_WRONLY|O_CREAT|O_EXCL,0600) or fail('Cannot persist cloud receipt');
-      print $f JSON::PP::encode_json({id=>$id,sha256=>$hash,spool_id=>$ARGV[0]}) or fail('Cannot write cloud receipt');require IO::Handle;$f->flush() or fail('Cannot flush cloud receipt');$f->sync() or fail('Cannot sync cloud receipt');close($f) or fail('Cannot save cloud receipt');
-    }
-    require File::Temp;my ($f,$path)=File::Temp::tempfile('esp-job-XXXX',TMPDIR=>1,UNLINK=>1);binmode($f);print $f $data or fail('Cannot write cloud artifact');close($f) or fail('Cannot save cloud artifact');
-    my $r=cloud_retry($c,'PUT',$id,$path,$hash);unlink($path);
-    while(1){
-      my $state=$r->{state}//'';
-      $state='mismatch' unless ($r->{schema}//0)==1&&($r->{station_id}//'') eq $stationId&&($r->{client_job_id}//'') eq $id&&($r->{sha256}//'') eq $hash;
-      $state='invalid' unless $state =~ /\A(?:queued|claimed|downloading|printing|waiting_printer|paused|uncertain|completed|failed|cancelled|mismatch)\z/;
-      print STDERR "INFO: Cloud $state; progress from ESP only\n";
-      if($state eq 'completed'){rename($receipt,"$cache/cloud-completed.json") or fail('Cannot archive cloud receipt');return;}
-      if($state=~/\A(?:failed|cancelled|uncertain|mismatch|invalid)\z/){archive_receipt(read_receipt($receipt)||{},$state);fail("Not resent: cloud job $state on server");}
-      sleep 2;$r=cloud_retry($c,'GET',$id);
+      my $r=read_receipt($receipt);($start)=grep{$r&&$parts[$_][0] eq $r->{id}&&$parts[$_][1] eq $r->{sha256}}0..$#parts;
+      fail('Unresolved different cloud job; inspect cloud-job.json') unless defined $start;
+    }elsif(my $done=read_receipt("$cache/cloud-completed.json")){($start)=map{$_+1}grep{$parts[$_][0] eq $done->{id}}0..$#parts;$start//=0;}
+    for my $i($start..$#parts){
+      my ($id,$hash,$data)=@{$parts[$i]};my $part=@parts>1?' part '.($i+1).'/'.@parts:'';
+      local $ARGV[2]=$ARGV[2].($part?' ('.($i+1).'/'.@parts.')':'');
+      if(!-e $receipt){
+        sysopen(my $f,$receipt,O_WRONLY|O_CREAT|O_EXCL,0600) or fail('Cannot persist cloud receipt');
+        print $f JSON::PP::encode_json({id=>$id,sha256=>$hash,spool_id=>$ARGV[0]}) or fail('Cannot write cloud receipt');require IO::Handle;$f->flush() or fail('Cannot flush cloud receipt');$f->sync() or fail('Cannot sync cloud receipt');close($f) or fail('Cannot save cloud receipt');
+      }
+      require File::Temp;my ($f,$path)=File::Temp::tempfile('esp-job-XXXX',TMPDIR=>1,UNLINK=>1);binmode($f);print $f $$data or fail('Cannot write cloud artifact');close($f) or fail('Cannot save cloud artifact');
+      my $r=cloud_retry($c,'PUT',$id,$path,$hash);unlink($path);
+      while(1){
+        my $state=$r->{state}//'';
+        $state='mismatch' unless ($r->{schema}//0)==1&&($r->{station_id}//'') eq $stationId&&($r->{client_job_id}//'') eq $id&&($r->{sha256}//'') eq $hash;
+        $state='invalid' unless $state =~ /\A(?:queued|claimed|downloading|printing|waiting_printer|paused|uncertain|completed|failed|cancelled|mismatch)\z/;
+        print STDERR "INFO: Cloud$part $state; progress from ESP only\n";
+        if($state eq 'completed'){rename($receipt,"$cache/cloud-completed.json") or fail('Cannot archive cloud receipt');last;}
+        if($state=~/\A(?:failed|cancelled|uncertain|mismatch|invalid)\z/){archive_receipt(read_receipt($receipt)||{},$state);fail("Not resent: cloud job$part $state on server");}
+        sleep 2;$r=cloud_retry($c,'GET',$id);
+      }
     }
 }
 sub packet { return pack('vv', $_[0], length($_[1] // '') + 4) . ($_[1] // ''); }

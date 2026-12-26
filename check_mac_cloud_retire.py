@@ -48,7 +48,7 @@ $response=sub{return {schema=>1,station_id=>$stationId,client_job_id=>$id,sha256
 receipt(399);die 'New job forced to cloud' if cloud_was_selected(\@pages,1,1,1);
 die 'Did not wait for running job' unless $polls==3 && "@sleeps" eq '10 10' && !-e "$cache/cloud-job.json";
 # Its own retry resumes the same idempotent upload; no GET is needed.
-my ($own)=cloud_identity(\@pages,1,1,1);my $saved=$id;$id=$own;receipt(421);@calls=();
+my ($own)=map{$_->[0]}cloud_parts(\@pages,1,1,1);my $saved=$id;$id=$own;receipt(421);@calls=();
 die 'Own receipt not resumed' unless cloud_was_selected(\@pages,1,1,1) && !@calls;
 # After its receipt was archived as cancelled, the same CUPS job is never resent.
 $response={schema=>1,station_id=>$stationId,client_job_id=>$id,sha256=>$hash,state=>'cancelled'};$hash=$response->{sha256};

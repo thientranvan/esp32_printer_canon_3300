@@ -34,6 +34,13 @@ hướng giấy; backend xử lý copies/collate và hai mặt, cạnh dài/cạ
 dụng (đo 26/12: PDF 17 trang, `number-up=2` ra 9 mặt). `page-ranges` đếm **mặt sau bố
 cục** (ngữ nghĩa CUPS): `-o number-up=2 -o page-ranges=1-6` là mặt 1–6 = trang gốc 1–12.
 cups-filters 1.28 chưa có `input-page-ranges`.
+Job cloud lớn hơn một artifact ESP (4096 bands / 4 MiB) không còn dừng queue: backend
+chia thành nhiều job cloud liên tiếp gồm các tờ trọn vẹn (giữ cặp mặt sau/trước), tiêu đề
+`… (i/n)`, gửi phần sau khi phần trước completed; collate nhiều bản thì lặp đủ các phần
+cho từng bản, không collate thì mỗi phần giữ copies. Receipt mở hoặc receipt completed
+cho biết phần tiếp theo khi CUPS chạy lại; phần nào failed/cancelled thì kết thúc job
+CUPS (không in phần còn lại, không gửi lại). Chỉ một tờ đơn lẻ vượt giới hạn mới kết
+thúc job (exit 5), queue vẫn bật. Cầu Windows chưa chia job.
 Backend kiểm toàn bộ spool trước khi gửi lệnh; dừng queue khi lỗi. Marker
 `/var/cache/cups/esp32printer/<station-id>/pending.txt` ngăn tự in lại khi kết quả
 chưa rõ. Không tự xóa marker/resume sau lỗi: đối soát giấy và job trên ESP trước.
