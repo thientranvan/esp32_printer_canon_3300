@@ -254,3 +254,34 @@ with tempfile.TemporaryDirectory() as folder:
     binary=str(Path(folder,'fault'))
     subprocess.run([compiler,*flags,str(cpp),'-o',binary],check=True)
     subprocess.run([binary],check=True)
+
+# Production counter wait: a started sheet with no fault flag is a pause, not a timeout.
+wait_engine=source[source.index('static bool cloudWait('):source.index('static bool cloudInfo(')]
+wait_harness=r"""
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <cstdio>
+#include <initializer_list>
+#define pdMS_TO_TICKS(x) (x)
+static uint32_t tick=0,cloudFaultTime=0,doneAt=0,pauses=0;static unsigned startedSheets=3;static char reason[24];
+static uint32_t millis(){return tick;}
+static void vTaskDelay(unsigned n){tick+=n;}
+static void cloudHeartbeat(){}
+static void cloudState(const char *,const char * ="",const char *r=""){strcpy(reason,r);}
+static void captEvent(char k,std::initializer_list<int32_t> ={},const char* =nullptr){assert(k=='p');++pauses;}
+static bool cloudCounters(unsigned *c){c[0]=4;c[1]=startedSheets;c[2]=2;c[3]=doneAt&&tick>=doneAt?3:2;return true;}
+"""
+wait_main=r"""
+int main(){
+ doneAt=100000;assert(cloudWait(3,3,60000)&&tick==100000&&pauses==1&&!reason[0]);
+ tick=0;doneAt=0;assert(!cloudWait(3,3,60000)&&tick==300000&&pauses==2&&!strcmp(reason,"printer_paused"));
+ tick=0;startedSheets=2;assert(!cloudWait(3,3,60000)&&tick==60000&&pauses==2);
+ puts("PASS: production cloudWait extends once for a paused sheet in progress, not for an idle engine");
+}
+"""
+with tempfile.TemporaryDirectory() as folder:
+    cpp=Path(folder,'wait.cpp');cpp.write_text(wait_harness+wait_engine+wait_main)
+    binary=str(Path(folder,'wait'))
+    subprocess.run([compiler,*flags,str(cpp),'-o',binary],check=True)
+    subprocess.run([binary],check=True)

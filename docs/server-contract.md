@@ -159,7 +159,9 @@ Bản chẩn đoán sau 2026122002 thêm vào `printer.capt_transport`:
 `[at_ms, kind, count, ...]`. Kind: `s` A0A8 đổi (decoded, started, exiting,
 completed, byte 12, 13, 16), `o` gửi E0A2/E0A3/E0A4 (opcode), `f` transfer lỗi
 (opcode, error, endpoint, requested, actual), `g` mất USB, `c` USB nối (VID, PID),
-`e` bước engine lỗi (stage, side, band, offset). `count` là số lần lặp liên tiếp
+`e` bước engine lỗi (stage, side, band, offset), `p` tờ đang dở không cờ lỗi
+nên nới chờ thêm 4 phút (counter, target, decoded, started, exiting, completed;
+`cloud.wait_reason=printer_paused`). `count` là số lần lặp liên tiếp
 giống hệt; `at_ms` là lần đầu. Chỉ RAM, mất khi khởi động lại; chỉ dùng chẩn đoán.
 
 `capt.frame_hex` là toàn bộ frame A0A8 quan sát gần nhất, gồm header little-endian

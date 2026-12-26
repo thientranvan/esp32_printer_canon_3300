@@ -410,9 +410,16 @@ static bool cloudCounters(unsigned *c) {
   }
 }
 static bool cloudWait(unsigned counter,unsigned value,uint32_t limit,bool exact=false) {
-  uint32_t start=millis();unsigned c[4];
-  do { uint32_t before=cloudFaultTime;if(!cloudCounters(c))return false;start+=uint32_t(cloudFaultTime-before);if(c[counter]>=value)return !exact || c[counter]==value;
+  uint32_t start=millis();unsigned c[4];bool paused=false;
+  do { uint32_t before=cloudFaultTime;if(!cloudCounters(c))return false;start+=uint32_t(cloudFaultTime-before);
+    if(c[counter]>=value){if(paused)cloudState("printing");return !exact || c[counter]==value;}
     cloudHeartbeat();vTaskDelay(pdMS_TO_TICKS(200));
+    // A started, unfinished sheet with no fault flag (cloudCounters returned)
+    // is a printer pause, e.g. cooling, not a lost session: allow 4 more min.
+    if(!paused&&c[1]>c[3]&&uint32_t(millis()-start)>=limit){
+      paused=true;limit+=240000;captEvent('p',{int32_t(counter),int32_t(value),int32_t(c[0]),int32_t(c[1]),int32_t(c[2]),int32_t(c[3])});
+      cloudState("waiting_printer","Printer paused with a sheet in progress and no fault flag; waiting up to 4 more minutes","printer_paused");
+    }
   }while(uint32_t(millis()-start)<limit);
   return false;
 }
