@@ -507,7 +507,7 @@ static bool cloudPrint(const Prepared::Job &job,unsigned base=0) {
   uint8_t init[16]={};cloudPut32(init,0xADEADBEE);
   if(!cloudInfo(id,1,0)||!cloudCommand(0xE0A3)||!cloudCommand(0xE0A2)||!cloudCommand(0xE0A4)||!cloudCommand(0xE0A5,init,16))return cloudPrintFailed("session_init",0,0);
   cloudRecovery.started=true;cloudTracking=true;
-  unsigned number=0;
+  unsigned number=0,seen=~0u;uint32_t polled=0,moved=millis();
   for(size_t index=base;index<job.plan.size();++index) {
     auto side=job.plan[index];
     cloudCompletingDuplex=side.flag==2;
@@ -523,7 +523,20 @@ static bool cloudPrint(const Prepared::Job &job,unsigned base=0) {
     if(!cloudCommand(0xE1A9,source,8)||Prepared::u16(cloudBuffer+2)!=6||Prepared::u16(cloudBuffer+4)!=0x100||
        !cloudCommand(0xD0A9,params,64,false))return cloudPrintFailed("page_parameters",base+number,side.page+1);
     unsigned bandNumber=0;
-    for(auto band:page.bands){++bandNumber;for(size_t p=0;p<band.size;p+=4092)
+    for(auto band:page.bands){++bandNumber;
+      // Poll status between bands (captdriver polls while streaming), at most
+      // every 500 ms. A started sheet idle for 10 s waits here in the status
+      // loop, not inside a C0A0 the printer NAKs for 30 s.
+      if(number>1&&uint32_t(millis()-polled)>=500){
+        polled=millis();if(!cloudCounters(c))return cloudPrintFailed("raster_status",base+number,side.page+1,bandNumber);
+        if(c[1]+c[2]+c[3]!=seen){seen=c[1]+c[2]+c[3];moved=millis();}
+        else if(c[1]>c[3]&&uint32_t(millis()-moved)>=10000){
+          captEvent('w',{int32_t(base+number),int32_t(bandNumber),int32_t(c[0]),int32_t(c[1]),int32_t(c[2]),int32_t(c[3])});
+          if(!cloudWait(3,c[3]+1,60000))return cloudPrintFailed("raster_stall",base+number,side.page+1,bandNumber,0,c[3]+1);
+          moved=millis();
+        }
+      }
+      for(size_t p=0;p<band.size;p+=4092)
       if(!cloudCommand(0xC0A0,band.data+p,min(size_t(4092),band.size-p),false))return cloudPrintFailed("raster",base+number,side.page+1,bandNumber,p);}
     if(!cloudCommand(0xC0A4,nullptr,0,false))return cloudPrintFailed("raster_end",base+number,side.page+1);
     if(!cloudWait(0,number,20000,true))return cloudPrintFailed("decode_wait",base+number,side.page+1,0,0,number);

@@ -19,6 +19,7 @@ harness = r'''
 #include <cassert>
 #include <cstdio>
 #include <algorithm>
+#include <initializer_list>
 using std::min;
 static unsigned decoded=0, started=0, exiting=0, submitted=0, completed=0, reservations=0, releases=0;
 static bool rejectPaper=false,processing=true;
@@ -30,6 +31,9 @@ static int cloudLock=0,jobLock=0;
 static struct { unsigned submitted; } cloudView;
 static struct {char state[24];} currentJob;
 static bool cancelled=false,catchUp=false,failRead=false,holdCompletion=false;
+static uint32_t tick=0,rasterTick=0;static unsigned stallWaits=0,stallAt=0;
+static uint32_t millis(){return tick;}
+static void captEvent(char k,std::initializer_list<int32_t> ={},const char* =nullptr){assert(k=='w');++stallWaits;}
 static char failureStage[24]={};static unsigned failureSide=0,failurePage=0,failureBand=0,failureOffset=0,failureExpected=0,rasterCalls=0,rasterFailAt=0;
 static bool cloudPrintFailed(const char *stage,unsigned side,unsigned page,unsigned band=0,unsigned offset=0,unsigned expected=0){strncpy(failureStage,stage,23);failureSide=side;failurePage=page;failureBand=band;failureOffset=offset;failureExpected=expected;return false;}
 static unsigned waits=0,previousSessionWaits=0;
@@ -49,7 +53,7 @@ static bool cloudWait(unsigned index,unsigned target,unsigned,bool=false){
  // permits reusing either slot; fake completion remains independently behind.
  if(index==2){assert(target<=submitted);exiting=target;return true;}
  if(index==0){assert(decoded==target);return true;}
- assert(index==3 && target<=submitted);if(holdCompletion&&target>completed)return false;completed=target;exiting=std::max(exiting,target);return true;
+ assert(index==3 && target<=submitted);if(stallWaits)stallAt=stallAt?stallAt:rasterCalls;if(holdCompletion&&target>completed)return false;completed=target;exiting=std::max(exiting,target);return true;
 }
 static bool cloudInfo(unsigned,unsigned,unsigned){return true;}
 static bool cloudCommand(unsigned op,const uint8_t *p=nullptr,size_t n=0,bool reply=true){
@@ -59,7 +63,7 @@ static bool cloudCommand(unsigned op,const uint8_t *p=nullptr,size_t n=0,bool re
  if(op==0xE0A5)decoded=started=exiting=submitted=completed=0;
  if(op==0xE1A9){assert(n==8 && p[0]==2 && p[1]==1);if(rejectPaper)return false;}
  if(op==0xD0A9){assert(n==64 && !reply && decoded-completed<2);flags.push_back(p[9]&6);}
- if(op==0xC0A0){assert(n && !reply);if(++rasterCalls==rasterFailAt)return false;}
+ if(op==0xC0A0){assert(n && !reply);tick+=rasterTick;if(++rasterCalls==rasterFailAt)return false;}
  if(op==0xC0A4)++decoded;
  if(op==0xE0A7){++submitted;started=submitted;assert(Prepared::u16(p)==submitted);}
  if(op==0xE0A9){assert(completed==submitted);++releases;}
@@ -107,7 +111,13 @@ int main(){
  cancelled=false;processing=false;decoded=4;started=3;completed=2;submitted=reservations=releases=0;catchUp=true;
  // Fake fresh-session initialization resets counters, as Canon GoOnline(page 0) does.
  unsigned oldWaits=waits;assert(cloudPrint(j));assert(waits==oldWaits&&reservations==1&&releases==1);
- puts("PASS: production cloud engine, duplex order, pipeline, one reservation/release, no retry on failure");
+ // Back side started but not moving: stop streaming the front at a band
+ // boundary after 10 s and wait in the status loop, then finish the page.
+ std::vector<std::pair<const uint8_t*,size_t>> bands(20,{band.data(),1});
+ Prepared::Job s;s.pages={{parameters,{}}};for(auto b:bands)s.pages[0].bands.push_back({b.first,b.second});s.plan={{0,4},{0,2}};
+ decoded=started=exiting=submitted=completed=reservations=releases=rasterCalls=0;processing=true;catchUp=false;cancelled=false;rasterTick=1000;
+ assert(cloudPrint(s));assert(stallWaits==1&&stallAt==30&&completed==2&&releases==1);rasterTick=0;
+ puts("PASS: production cloud engine, duplex order, pipeline, one reservation/release, no retry on failure, band-boundary stall wait");
 }
 '''
 compiler = shutil.which('clang++') or shutil.which('g++')

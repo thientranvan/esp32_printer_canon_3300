@@ -161,7 +161,9 @@ completed, byte 12, 13, 16), `o` gửi E0A2/E0A3/E0A4 (opcode), `f` transfer l�
 (opcode, error, endpoint, requested, actual), `g` mất USB, `c` USB nối (VID, PID),
 `e` bước engine lỗi (stage, side, band, offset), `p` tờ đang dở không cờ lỗi
 nên nới chờ thêm 4 phút (counter, target, decoded, started, exiting, completed;
-`cloud.wait_reason=printer_paused`). `count` là số lần lặp liên tiếp
+`cloud.wait_reason=printer_paused`), `w` dừng gửi raster giữa band vì tờ đã
+started không tiến 10 s (side, band, decoded, started, exiting, completed; sau đó
+chờ thêm 1 mặt completed, lỗi thì `engine_failure.stage=raster_stall`). `count` là số lần lặp liên tiếp
 giống hệt; `at_ms` là lần đầu. Chỉ RAM, mất khi khởi động lại; chỉ dùng chẩn đoán.
 
 `capt.frame_hex` là toàn bộ frame A0A8 quan sát gần nhất, gồm header little-endian
