@@ -61,7 +61,13 @@ backend/trạm ghép cặp 1–2, 3–4… cho mọi bản/collate); cạnh ng�
 này chưa được in giấy nghiệm thu.
 
 Bubblewrap phải chạy được với tài khoản CUPS; sandbox lỗi thì render thất bại,
-không có fallback bỏ sandbox hoặc tự đổi cấu hình kernel/AppArmor.
+không có fallback bỏ sandbox hoặc tự đổi cấu hình kernel. Cài thật 25/12/2026:
+profile AppArmor `/usr/sbin/cupsd//third_party` chặn mount của bwrap (dmesg
+`apparmor="DENIED" operation="mount" comm="bwrap"`, filter báo "Ubuntu CAPT render
+failed"). Khi AppArmor bật và có profile cupsd (không bị disable), bộ cài thêm một lần
+`/usr/lib/cups/filter/esp32pdf Uxr,` vào `/etc/apparmor.d/local/usr.sbin.cupsd` rồi
+`apparmor_parser -r /etc/apparmor.d/usr.sbin.cupsd`. Filter khi đó không bị AppArmor
+giới hạn nhưng vẫn chạy bằng user CUPS và Poppler vẫn trong bwrap.
 
 Đã triển khai 24/10/2026: source/bộ cài lên GitHub; Máy 1 nạp COM (đúng MAC,
 hash verified), Máy 2/3 nạp OTA (HTTP 200). Sau reboot cả ba healthy, Wi-Fi nối,

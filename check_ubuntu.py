@@ -61,6 +61,22 @@ with tempfile.TemporaryDirectory() as tmp:
  installer.migrate_state(old,failed)
  assert (failed/'enrollment.json').read_text()=='identity'
 
+# AppArmor: append rule once, reload each time; skip when off/disabled/no profile.
+with tempfile.TemporaryDirectory() as tmp:
+ root=Path(tmp);(root/'local').mkdir();(root/'disable').mkdir();on=root/'enabled';on.write_text('Y\n')
+ (root/'usr.sbin.cupsd').write_text('/usr/sbin/cupsd {\n  #include <local/usr.sbin.cupsd>\n}\n');(root/'local/usr.sbin.cupsd').write_text('# site')
+ calls=[];run,which=installer.run,installer.shutil.which
+ installer.run=lambda *a,**k:calls.append(a);installer.shutil.which=lambda name:'/sbin/'+name
+ try:
+  assert installer.allow_filter_apparmor(root,on) and installer.allow_filter_apparmor(root,on)
+  assert (root/'local/usr.sbin.cupsd').read_text().splitlines().count(installer.APPARMOR_RULE)==1
+  assert (root/'local/usr.sbin.cupsd').read_text().startswith('# site\n')
+  assert calls==[('apparmor_parser','-r',str(root/'usr.sbin.cupsd'))]*2
+  (root/'disable/usr.sbin.cupsd').touch();assert not installer.allow_filter_apparmor(root,on);(root/'disable/usr.sbin.cupsd').unlink()
+  on.write_text('N\n');assert not installer.allow_filter_apparmor(root,on)
+  assert not installer.allow_filter_apparmor(root,root/'missing') and len(calls)==2
+ finally:installer.run,installer.shutil.which=run,which
+
 compressed=bytes(8)+struct.pack('<II',1,3)+b'abc'
 page=renderer.page_stream(compressed,True)
 assert page[9]&8

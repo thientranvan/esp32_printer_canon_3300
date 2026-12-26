@@ -62,6 +62,23 @@ def linux_backend(source):
     return source
 
 
+APPARMOR_RULE='/usr/lib/cups/filter/esp32pdf Uxr,'
+def allow_filter_apparmor(profiles=Path('/etc/apparmor.d'),enabled=Path('/sys/module/apparmor/parameters/enabled')):
+    # cupsd//third_party has no mount rule, so bwrap inside esp32pdf is DENIED (25/12).
+    # ponytail: unconfined filter (still runs as lp; bwrap sandboxes Poppler). Narrower:
+    # own Px profile with mount/pivot_root/userns once tested on 22.04 and 24.04.
+    profile=profiles/'usr.sbin.cupsd';local=profiles/'local/usr.sbin.cupsd'
+    try:active=enabled.read_text().strip()=='Y'
+    except OSError:active=False
+    if not active or not profile.is_file() or (profiles/'disable/usr.sbin.cupsd').exists() or not shutil.which('apparmor_parser'):return False
+    if '#include <local/usr.sbin.cupsd>' not in profile.read_text():
+        print('Warning: cupsd AppArmor profile has no local include; add '+APPARMOR_RULE+' manually.');return False
+    text=local.read_text() if local.exists() else ''
+    if APPARMOR_RULE not in (line.strip() for line in text.splitlines()):
+        with local.open('a') as f:f.write(('\n' if text and not text.endswith('\n') else '')+'# ESP32 printer: bwrap needs mount namespaces\n'+APPARMOR_RULE+'\n')
+    run('apparmor_parser','-r',str(profile))
+    return True
+
 def migrate_state(legacy,folder):
     for path in (legacy,folder):
         if any((path/name).exists() for name in ('pending.txt','cloud-job.json')):
@@ -143,6 +160,7 @@ def main():
         wrapper.write_text('#!/bin/sh\nexec /usr/bin/perl /usr/lib/cups/filter/esp32printer/backend.pl "$@"\n');wrapper.chmod(0o700)
         pdf=Path('/usr/lib/cups/filter/esp32pdf')
         pdf.write_text('#!/bin/sh\nexec /usr/bin/python3 /usr/lib/cups/filter/esp32printer/filter.py "$@"\n');pdf.chmod(0o755)
+        allow_filter_apparmor()
         cache.mkdir(parents=True,exist_ok=True);cache.chmod(0o700)
         cloud_config=args.cloud_config or Path(__file__).resolve().parent/(station+'.cloud.json')
         if args.cloud_config and not cloud_config.is_file():raise ValueError('Cloud configuration file not found')
