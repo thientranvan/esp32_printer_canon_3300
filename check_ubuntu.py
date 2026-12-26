@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -13,7 +14,13 @@ sys.path.insert(0,str(ROOT/'server-renderer'))
 def load(name,path):
  spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 installer=load('installer',ROOT/'install_ubuntu.py');renderer=load('cups_renderer',ROOT/'ubuntu/filter.py')
-for name,digest in installer.ASSETS.items():assert hashlib.sha256((ROOT/name).read_bytes()).hexdigest()==digest,name
+# Download source is a fixed commit: its blobs must match the pins (25/12 main drift).
+commit=re.fullmatch(r'https://raw\.githubusercontent\.com/thientranvan/esp32_printer_canon_3300/([0-9a-f]{40})/',installer.BASE)[1]
+subprocess.run(['git','merge-base','--is-ancestor',commit,'HEAD'],cwd=ROOT,check=True)
+for name,digest in installer.ASSETS.items():
+ pinned=subprocess.run(['git','show',commit+':'+name],cwd=ROOT,capture_output=True,check=True).stdout
+ assert hashlib.sha256(pinned).hexdigest()==digest,'Pin differs from BASE commit: '+name
+ assert hashlib.sha256((ROOT/name).read_bytes()).hexdigest()==digest,'Asset changed; commit it, then bump BASE and pin: '+name
 assert installer.valid_name('Máy 2') and not installer.valid_name('bad\nname') and not installer.valid_name('../printer')
 for opts,mode in (('PageSize=A4 Duplex=DuplexTumble','short'),('sides=two-sided-short-edge','short'),
                   ('PageSize=A4 Duplex=DuplexNoTumble','long'),('sides=two-sided-long-edge','long'),('Duplex=None','')):

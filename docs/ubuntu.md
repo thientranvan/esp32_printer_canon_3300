@@ -20,7 +20,8 @@ nhật tên/IP trên queue cũ. Dừng nếu queue đang có lệnh hoặc có p
 không xóa job để cài lại. Không nhận mật khẩu/token trạm.
 
 Bộ cài dùng apt cài CUPS/cups-filters, Poppler, Pillow, bubblewrap và công cụ build;
-kiểm SHA-256 các source tải từ GitHub và source bộ nén upstream cố định. Build bằng
+kiểm SHA-256 các source tải từ GitHub tại một commit cố định (không phải `main`, tránh
+lệch hash như 25/12 với `mac_backend.pl`) và source bộ nén upstream cố định. Build bằng
 user nobody; source/license GPL được giữ cạnh binary trong
 `/usr/lib/cups/filter/esp32printer`. Chỉ dùng source đã kiểm hash, không tải binary
 Canon hoặc binary build sẵn theo kiến trúc. Không nhúng bộ cài vào flash ESP.
