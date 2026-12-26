@@ -8,6 +8,7 @@ assert 'if (!captInUse() && !status.recovering' in monitor, 'Do not interleave i
 block=s[s.index('// One DMA-capable transfer'):]
 prefix=r'''
 #include <atomic>
+#include <initializer_list>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -33,6 +34,8 @@ static std::atomic<unsigned> captLastOpcode{0};
 static std::atomic<unsigned> captFailureRequested{0},captFailureActual{0};
 static void captObserve(const uint8_t*,unsigned){}
 static void captTransferFailed(int,unsigned){}
+static std::atomic<bool> captRasterLatched{false};static unsigned events=0;
+static void captEvent(char,std::initializer_list<int> ={},const char* =nullptr){++events;}
 static int usb_host_transfer_alloc(unsigned n,int,usb_transfer_t **p){assert(n==4096);++allocations;if(failAlloc)return ESP_ERR_NO_MEM;*p=new usb_transfer_t;return ESP_OK;}
 static int usb_host_transfer_submit(usb_transfer_t *p){assert(p==captCommand.transfer);return failSubmit?ESP_FAIL:ESP_OK;}
 static int usb_host_endpoint_clear(void*,unsigned){return ESP_OK;}

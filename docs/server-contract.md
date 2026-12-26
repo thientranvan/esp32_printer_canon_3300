@@ -152,6 +152,15 @@ bại gần nhất kể cả khi job đã chạy tiếp: `sequence`, `job_id`, `
 Đây là dữ liệu lịch sử, không được làm trạm đang rảnh nhảy sang lỗi hoặc
 ghi đè trạng thái hiện tại. Giữ nguyên field chưa biết khi lưu heartbeat;
 không suy tổng số tờ phế từ counter hoàn tất.
+Bản chẩn đoán sau 2026122002 thêm vào `printer.capt_transport`:
+`raster_failure` (`null` hoặc lỗi C0A0 đầu tiên sau gói raster nhận thành công cuối:
+`error`, `endpoint`, `requested_bytes`, `actual_bytes`, `at_ms` theo uptime) và
+`events`: 12 sự kiện CAPT mới nhất (`/printer/status`: 32), mỗi mục
+`[at_ms, kind, count, ...]`. Kind: `s` A0A8 đổi (decoded, started, exiting,
+completed, byte 12, 13, 16), `o` gửi E0A2/E0A3/E0A4 (opcode), `f` transfer lỗi
+(opcode, error, endpoint, requested, actual), `g` mất USB, `c` USB nối (VID, PID),
+`e` bước engine lỗi (stage, side, band, offset). `count` là số lần lặp liên tiếp
+giống hệt; `at_ms` là lần đầu. Chỉ RAM, mất khi khởi động lại; chỉ dùng chẩn đoán.
 
 `capt.frame_hex` là toàn bộ frame A0A8 quan sát gần nhất, gồm header little-endian
 opcode/length 4 byte; `age_ms` là tuổi mẫu. Idle cloud có truy vấn A0A8 khi chiếm USB

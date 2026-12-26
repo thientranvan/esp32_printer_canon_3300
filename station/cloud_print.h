@@ -173,7 +173,7 @@ static void cloudTelemetryTask(void *) {
       String body=cloudHeartbeatBody();
       auto *j=cJSON_Parse(body.c_str());
       if(j){cJSON_DeleteItemFromObject(cJSON_GetObjectItem(j,"firmware"),"memory");cJSON_DeleteItemFromObject(j,"uptime_s");auto *printer=cJSON_GetObjectItem(j,"printer");auto *capt=cJSON_GetObjectItem(printer,"capt");
-        cJSON_DeleteItemFromObject(capt,"age_ms");auto *cloud=cJSON_GetObjectItem(j,"cloud");cJSON_DeleteItemFromObject(cloud,"http");cJSON_DeleteItemFromObject(cloud,"heartbeat_duration_ms");}
+        cJSON_DeleteItemFromObject(capt,"age_ms");cJSON_DeleteItemFromObject(cJSON_GetObjectItem(printer,"capt_transport"),"events");auto *cloud=cJSON_GetObjectItem(j,"cloud");cJSON_DeleteItemFromObject(cloud,"http");cJSON_DeleteItemFromObject(cloud,"heartbeat_duration_ms");}
       char *encoded=j?cJSON_PrintUnformatted(j):nullptr;String key=encoded?String(encoded):String("");free(encoded);cJSON_Delete(j);
       if(key!=previous || uint32_t(millis()-sent)>=1000) {
         body.remove(body.length()-1);body+=",\"telemetry_seq\":"+String(++sequence)+",\"command_ack\":{\"seq\":"+String(cloudCommandSeq.load())+",\"result\":"+jsonString(cloudCommandResult.load()==1?"accepted":cloudCommandResult.load()==2?"rejected":"none")+"}}";
@@ -277,6 +277,7 @@ static bool cloudPrintFailed(const char *stage,unsigned side,unsigned page,unsig
   if(captRawSize>=40){auto f=CaptStatus::decode(captRawStatus);v.decoded=f.decoded;v.started=f.started;v.exiting=f.exiting;v.completed=f.completed;}
   portEXIT_CRITICAL(&captTelemetryLock);
   portENTER_CRITICAL(&cloudLock);v.sequence=cloudEngineFailure.sequence+1;cloudEngineFailure=v;portEXIT_CRITICAL(&cloudLock);
+  captEvent('e',{int32_t(side),int32_t(band),int32_t(offset)},stage);
   Serial.printf("CAPT engine failure stage=%s side=%u page=%u band=%u offset=%u expected=%u opcode=%04x error=%d reply=%d counters=%u/%u/%u/%u\n",v.stage,v.side,v.page,v.band,v.offset,v.expected,v.opcode,v.error,v.reply,v.decoded,v.started,v.exiting,v.completed);
   return false;
 }

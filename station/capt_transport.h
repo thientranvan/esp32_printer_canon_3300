@@ -1,6 +1,8 @@
 #pragma once
 #include "capt_status.h"
 #include "capt_recovery.h"
+#include <algorithm>
+#include <initializer_list>
 
 // ponytail: one diagnostic operation at a time, 4096 bytes; add job ownership
 // and a spool before accepting concurrent print clients.
@@ -21,18 +23,58 @@ static std::atomic<unsigned> captLastOpcode{0},captFailureOpcode{0},captFailureE
 static std::atomic<int> captLastError{0},captFirstError{0};
 static std::atomic<unsigned> captFailureRequested{0},captFailureActual{0};
 static std::atomic<unsigned> captFirstOpcode{0},captFirstEndpoint{0};
+// RAM-only diagnostic ring: status changes, clear/discard opcodes, transfer
+// failures, USB loss and engine stages. Consecutive duplicates only bump count.
+// ponytail: 32 entries, duplicate check against the newest entry only; add
+// persistence or per-kind slots if wedge loops still evict the trigger.
+struct CaptEvent {uint32_t at,count;char kind;uint8_t n;int32_t v[7];const char *text;};
+static CaptEvent captEvents[32];
+static unsigned captEventTotal=0;
+static portMUX_TYPE captEventLock=portMUX_INITIALIZER_UNLOCKED;
+static void captEvent(char kind,std::initializer_list<int32_t> values={},const char *text=nullptr) {
+  CaptEvent e={millis(),1,kind,uint8_t(min(values.size(),size_t(7))),{},text};
+  std::copy(values.begin(),values.begin()+e.n,e.v);
+  portENTER_CRITICAL(&captEventLock);
+  auto *last=captEventTotal?&captEvents[(captEventTotal-1)%32]:nullptr;
+  if(last&&last->kind==kind&&last->n==e.n&&last->text==text&&!memcmp(last->v,e.v,sizeof(e.v)))++last->count;
+  else captEvents[captEventTotal++%32]=e;
+  portEXIT_CRITICAL(&captEventLock);
+}
+static String captEventsJSON(unsigned limit) {
+  portENTER_CRITICAL(&captEventLock);unsigned total=captEventTotal;portEXIT_CRITICAL(&captEventLock);
+  String out="[";limit=min(limit,32u);
+  for(unsigned i=total>limit?total-limit:0;i<total;++i){
+    portENTER_CRITICAL(&captEventLock);auto e=captEvents[i%32];portEXIT_CRITICAL(&captEventLock);
+    if(out.length()>1)out+=",";
+    out+=String("[")+e.at+",\""+e.kind+"\","+e.count;if(e.text)out+=",\""+String(e.text)+"\"";
+    for(unsigned k=0;k<e.n;++k)out+=String(",")+e.v[k];out+="]";
+  }
+  return out+"]";
+}
+// First C0A0 failure after the last accepted raster chunk; later status/cancel
+// failures update last_* only, so the trigger survives cleanup.
+static std::atomic<bool> captRasterLatched{false};
+static std::atomic<int> captRasterError{0};
+static std::atomic<unsigned> captRasterEndpoint{0},captRasterRequested{0},captRasterActual{0},captRasterAt{0};
 static void captTransferFailed(int error,unsigned endpoint) {
+  if(captLastOpcode.load()==0xC0A0&&!captRasterLatched.exchange(true)){
+    captRasterError.store(error);captRasterEndpoint.store(endpoint);captRasterAt.store(millis());
+    captRasterRequested.store(captFailureRequested.load());captRasterActual.store(captFailureActual.load());
+  }
+  captEvent('f',{int32_t(captLastOpcode.load()),error,int32_t(endpoint),int32_t(captFailureRequested.load()),int32_t(captFailureActual.load())});
   captLastError.store(error);captFailureOpcode.store(captLastOpcode.load());
   captFailureEndpoint.store(endpoint);captFailureAt.store(millis());
   if(captFailures.fetch_add(1)==0){captFirstError.store(error);captFirstOpcode.store(captLastOpcode.load());captFirstEndpoint.store(endpoint);}
   Serial.printf("CAPT transport error=%d opcode=%04x endpoint=%02x\n",error,captLastOpcode.load(),endpoint);
 }
-static String captTransportJSON() {
+static String captTransportJSON(unsigned events=12) {
+  String raster=captRasterAt.load()?String("{\"error\":")+captRasterError.load()+",\"endpoint\":"+captRasterEndpoint.load()+",\"requested_bytes\":"+captRasterRequested.load()+
+    ",\"actual_bytes\":"+captRasterActual.load()+",\"at_ms\":"+captRasterAt.load()+"}":String("null");
   return String("{\"repair_state\":")+printerRepair.load()+",\"repair_error\":"+printerRepairError.load()+",\"state\":"+captCommand.state.load()+",\"failures\":"+captFailures.load()+
     ",\"repair_step\":"+printerRepairStep.load()+",\"repair_transfer_status\":"+printerRepairTransferStatus.load()+",\"first_error\":"+captFirstError.load()+",\"first_opcode\":"+captFirstOpcode.load()+",\"first_endpoint\":"+captFirstEndpoint.load()+
     ",\"last_error\":"+captLastError.load()+",\"requested_bytes\":"+captFailureRequested.load()+",\"actual_bytes\":"+captFailureActual.load()+",\"opcode\":"+captFailureOpcode.load()+
     ",\"endpoint\":"+captFailureEndpoint.load()+",\"error_age_ms\":"+
-    (captFailures.load()?String(uint32_t(millis()-captFailureAt.load())):String("null"))+"}";
+    (captFailures.load()?String(uint32_t(millis()-captFailureAt.load())):String("null"))+",\"raster_failure\":"+raster+",\"events\":"+captEventsJSON(events)+"}";
 }
 static portMUX_TYPE captTelemetryLock=portMUX_INITIALIZER_UNLOCKED;
 static uint8_t captRawStatus[64]={};
@@ -53,6 +95,7 @@ static int captPaperPresent(unsigned source) {
 static CaptStatus::Frames captFrames;
 static void captRecordFrame(const uint8_t *p,size_t n) {
     unsigned op=CaptStatus::word(p);
+    if(op==0xA0A8&&n>=40){auto f=CaptStatus::decode(p);captEvent('s',{int32_t(f.decoded),int32_t(f.started),int32_t(f.exiting),int32_t(f.completed),p[12],p[13],p[16]});}
     portENTER_CRITICAL(&captTelemetryLock);
     if(op==0xA0A8 && n>=40){
       captRawSize=min(n,sizeof(captRawStatus));memcpy(captRawStatus,p,captRawSize);captRawAt=millis();
@@ -172,7 +215,10 @@ static void serviceCapt(USBContext &context,USBStatus &status) {
       command.state.store(3);
       return;
     }
-    if(!command.input&&command.size>=4)captLastOpcode.store(CaptStatus::word(command.data));
+    if(!command.input&&command.size>=4){
+      unsigned op=CaptStatus::word(command.data);captLastOpcode.store(op);
+      if(op==0xE0A2||op==0xE0A3||op==0xE0A4)captEvent('o',{int32_t(op)});
+    }
     command.done = false;
     command.cancelled = false;
     command.received = 0;
@@ -220,6 +266,7 @@ static void serviceCapt(USBContext &context,USBStatus &status) {
     }else{
       // Successful bulk traffic proves USB liveness without interleaving
       // GET_DEVICE_ID with raster. CAPT freshness remains independently checked.
+      if(!command.input&&captLastOpcode.load()==0xC0A0)captRasterLatched.store(false);
       status.responsive=true;status.responseAt=millis();status.heartbeatError=ESP_OK;publishUSB(status);
     }
     command.transfer = nullptr;

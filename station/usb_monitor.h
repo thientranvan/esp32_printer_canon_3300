@@ -287,7 +287,7 @@ static void usbTask(void *) {
     }
     serviceCapt(context,status);
     if (context.gone && status.connected) {
-      printerEpoch.fetch_add(1);
+      printerEpoch.fetch_add(1);captEvent('g');
       status.connected = false;
       status.responsive = false;
       snprintf(status.details, sizeof(status.details), "Thiết bị USB đã ngắt kết nối. Đang thu hồi giao dịch USB.");
@@ -342,6 +342,7 @@ static void usbTask(void *) {
       status.error = error;
       status.connected = error == ESP_OK;
       if (error == ESP_OK) {
+        captEvent('c',{device->idVendor,device->idProduct});
         char line[128];
         snprintf(line, sizeof(line), "VID=%04X PID=%04X USB=%04X class=%02X address=%u\n", device->idVendor, device->idProduct, device->bcdUSB, device->bDeviceClass, address);
         String details = line;

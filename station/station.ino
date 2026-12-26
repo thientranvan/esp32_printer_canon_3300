@@ -568,7 +568,7 @@ void setup() {
     if(!WiFi.isConnected() || (uint32_t(remote)&uint32_t(mask))!=(uint32_t(local)&uint32_t(mask))){server.send(403,"text/plain","LAN only");return;}
     auto u=readUSB();auto j=jobSnapshot();server.sendHeader("Cache-Control","no-store");
     server.send(200,"application/json",String("{\"schema\":1,\"job_control\":")+jobStatusJSON(j)+",\"connected\":"+(u.connected?"true":"false")+
-      ",\"responsive\":"+(u.responsive?"true":"false")+",\"capt_transport\":"+captTransportJSON()+",\"capt\":"+captTelemetryJSON()+
+      ",\"responsive\":"+(u.responsive?"true":"false")+",\"uptime_ms\":"+millis()+",\"capt_transport\":"+captTransportJSON(32)+",\"capt\":"+captTelemetryJSON()+
       ",\"active\":"+(j.active?"true":"false")+",\"total\":"+j.total+",\"completed\":"+j.completed+"}");
   });
   server.on("/printer/command", HTTP_GET, captResult);
