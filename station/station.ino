@@ -389,6 +389,11 @@ document.querySelector('a[href="#settings"]').addEventListener('click',()=>{el('
 
 void setup() {
   Serial.begin(115200);
+  // Heartbeat and SSE change keys parse the whole status JSON every 250 ms
+  // (cloud_print.h, realtime.h). Each cJSON node is <4096 B, so plain malloc
+  // kept ~17 KB + ~10 KB of trees in internal RAM (Máy 2 26/12: minimum 40 B).
+  cJSON_Hooks json={[](size_t n){return heap_caps_malloc_prefer(n,2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);},heap_caps_free};
+  cJSON_InitHooks(&json);
   rgbLedWrite(48, 0, 0, 0);
   delay(1000);
   bool memoryOK = false;

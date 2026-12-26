@@ -1,6 +1,10 @@
 """Compile production IPP task startup; verify memory caps and failure cleanup."""
 from pathlib import Path
 import subprocess,tempfile
+# cJSON trees (heartbeat/SSE keys every 250 ms) live in PSRAM; set before any task starts.
+ino=Path('station/station.ino').read_text();setup=ino[ino.index('void setup() {'):]
+assert 'cJSON_InitHooks(&json);' in setup and setup.index('cJSON_InitHooks(&json);')<setup.index('startCaptTCP();')<setup.index('xTaskCreate')
+assert 'heap_caps_malloc_prefer(n,2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)' in setup
 s=Path('station/ipp_server.h').read_text();block=s[s.index('static bool start(){'):s.index(' MDNS.addService(',s.index('static bool start(){'))]+' return true;\n}\n'
 prefix=r'''
 #include <cassert>

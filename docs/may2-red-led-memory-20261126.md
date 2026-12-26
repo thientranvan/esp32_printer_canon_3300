@@ -17,3 +17,24 @@ Live `python3 check_ipp_live.py 192.168.1.200 --incoming-job` PASS trên stackPS
 Đặc biệt diagnostic ghi HTTP-1 phaseopen/perform28674, duration5010ms, heap58632byte; lỗi connect vẫn xảy ra khi RAMinternal đã dư hơn trước. Sau đó cloud tự vềidle/200/204. Server còn ghi400 cho heartbeat/claim cùng timestamp11:48:37UTC. Như vậy chuyển stack đã cải thiện headroom nhưng CHƯA giải quyết hết chập chờn, không kết luận nguyên nhân duy nhất là thiếu RAM. Cần đối chiếu TCP/TLS/Wi-Fi log lúc hiện tượng xảy ra; không sửa server hoặc tắt xác thựcTLS.
 
 Đã đề nghị cắm COM Máy2 vào Mac để bắt UART115200 theo AGENTS, giữ nativeUSB cho máy in và không đổi Wi-Fi Mac. Hiện Mac không có COM. Giữ2608 riêng Máy2 dưới dạngcanary; firmware/latest.json+station.bin vẫn là2606. Chưa phát hành2608 OTAchung hoặc khẳng định ổn định. Các trường firmware.memory có thể giúp devserver hiển thị headroom cùng firmware version nhưng không thay trạng thái printer/CAPT.
+
+## 26/12/2026: internal_minimum 216 → 40 byte trên 2026122601
+
+Máy 2 boot 15:32, in job_95d7d17d (64 mặt, máy in treo, tắt/bật 2 lần, epoch 3):
+15:55 free 44020/largest 14836/minimum 216, manifest OTA lỗi, heartbeat lỗi connect
+(perform 28674). 16:26 idle minimum 40. Không reboot giữa chừng. Bản 2026122002 cũng
+thấp: Máy 1 3552, Máy 2 3080, Máy 3 1168 (4,2 ngày, free vẫn 62540): đây là đỉnh tạm,
+không phải rò.
+
+Đỉnh: SDK `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096`, mọi cấp phát <4 KB vào internal.
+Heartbeat (`cloud_print.h:173-177`) và SSE (`realtime.h:43-44`, `:12-18`, chạy cả khi
+không có viewer) mỗi 250 ms parse toàn bộ JSON bằng cJSON để so thay đổi. Cây heartbeat
+~290 node/~500 cấp phát ≈ 17 KB; 2026122601 thêm 12 event (`capt_transport.h:70`) nên lớn
+hơn. Hai task có thể chạy cùng lúc trên hai core, chồng lên TLS bắt tay lại (claim,
+heartbeat, manifest OTA mỗi 60 s), bộ đệm Wi-Fi/lwIP và bảng band của job (~8 KB,
+`prepared_job.h:22,33`). Bộ đệm mbedTLS đã ở PSRAM (`cloud_print.h:784`).
+
+Hụt RAM: cJSON/String/HTTP trả lỗi mềm (bỏ lượt, thử lại). Riêng `std::vector`/`new`
+(`prepared_job.h`, `WiFiClient`) ném `bad_alloc` không được bắt → abort → reboot; lần này
+không xảy ra. 2026122602 còn nguyên đường này. Sửa: `cJSON_InitHooks` cấp phát PSRAM
+(fallback internal) đầu `setup()`. Chưa build/nạp; cần đo lại `internal_minimum` sau job dài.
