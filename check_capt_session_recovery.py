@@ -17,7 +17,12 @@ static std::atomic<unsigned> printerEpoch{7};
 static struct {bool connected=true,responsive=true,recovering=false;} usb;
 static uint8_t cloudBuffer[80];
 static const unsigned CloudOwner=42;
-static unsigned queries=0,failOp=0,mask=0,count=2,tail=0,processing=0,tailProcessing=0;
+static unsigned queries=0,failOp=0,mask=0,count=2,tail=0,processing=0,tailProcessing=0,inPath=0,laterMask=0,tick=0;
+static unsigned millis(){return tick;}
+#define pdMS_TO_TICKS(x) (x)
+static void vTaskDelay(unsigned n){tick+=n;}
+static void cloudHeartbeat(){}
+static void cloudState(const char*,const char*,const char*){}
 static bool cleaned=false,rejectCleanup=false,paperLoaded=true;
 static bool cloudPollPaper(bool){return true;}
 static int captPaperPresent(unsigned source){assert(source==1);return paperLoaded;}
@@ -32,14 +37,15 @@ static bool cancelCapt(unsigned owner,bool report){assert(owner==42&&!report);cl
 static bool cloudCommand(unsigned op,const uint8_t*p=nullptr,size_t n=0){
  ops.push_back(op);if(op==failOp)return false;
  memset(cloudBuffer,0,sizeof(cloudBuffer));
- if(op==0xA0A8){++queries;put(cloudBuffer+2,60);put(cloudBuffer+16,mask);put(cloudBuffer+12,queries==1?processing:tailProcessing);put(cloudBuffer+24,queries==1?count:tail);}
+ if(op==0xA0A8){++queries;put(cloudBuffer+2,60);put(cloudBuffer+16,mask);put(cloudBuffer+12,cleaned?tailProcessing:processing);
+  unsigned done=cleaned?tail:count;put(cloudBuffer+24,done);put(cloudBuffer+20,done+(!cleaned&&inPath?inPath--,1:0));if(queries>1)put(cloudBuffer+16,mask|laterMask);}
  else if(op==0xA2A0){assert(n==8&&p[2]==30);put(cloudBuffer+2,8);put(cloudBuffer+6,9);}
  else assert(op==0xA3A2);
  return true;
 }
 static void begin(){j.begin("job","cloud",true);j.total=4;j.printerSession=3;j.sessionEpoch=7;
  cloudRecovery.begin("job",{0,4,2,0},7);cloudRecovery.started=true;
- queries=failOp=mask=tail=processing=tailProcessing=0;count=2;cleaned=rejectCleanup=false;ops.clear();}
+ queries=failOp=mask=tail=processing=tailProcessing=inPath=laterMask=tick=0;count=2;cleaned=rejectCleanup=false;ops.clear();}
 '''
 main=r'''
 int main(){
@@ -49,6 +55,10 @@ int main(){
  // Captured interrupted session: engine flags 0x84 may remain set with no
  // physical fault. Cleanup must be reachable; post-cleanup still proves idle.
  begin();processing=0x84;assert(cloudResetInterruptedSession()&&cleaned);
+ // A started sheet still in the path exits before Discard; bounded wait, then cleanup anyway.
+ begin();inPath=3;assert(cloudResetInterruptedSession()&&cleaned&&queries==5&&tick==1500);
+ begin();inPath=1000;assert(cloudResetInterruptedSession()&&cleaned&&tick==120000);
+ begin();inPath=3;laterMask=0x100;assert(!cloudResetInterruptedSession()&&!cleaned&&queries==2);
  for(unsigned fault:{0x100u,0x4000u}){begin();mask=fault;assert(!cloudResetInterruptedSession()&&!cleaned&&ops.size()==1);}
  for(unsigned op:{0xA0A8u,0xA3A2u,0xA2A0u}){begin();failOp=op;assert(!cloudResetInterruptedSession()&&!cleaned);}
  begin();rejectCleanup=true;assert(!cloudResetInterruptedSession());

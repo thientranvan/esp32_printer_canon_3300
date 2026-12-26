@@ -450,6 +450,14 @@ static bool cloudResetInterruptedSession(bool transportReset=false) {
   // the panel is Ready. GoOffline + verified cleanup below ends that session;
   // requiring those bits to clear first deadlocks recovery.
   if(f.service||f.jam||f.cover||f.paper)return false;
+  // Discard while a started sheet was still in the path wasted it and
+  // preceded wedged printers. Wait, bounded, until started==completed.
+  for(uint32_t at=millis();Prepared::u16(cloudBuffer+20)!=Prepared::u16(cloudBuffer+24)&&uint32_t(millis()-at)<120000;){
+    cloudState("waiting_printer","Waiting for the sheet in progress to leave the printer before cleanup","sheet_in_path");
+    cloudHeartbeat();vTaskDelay(pdMS_TO_TICKS(500));
+    if(jobSnapshot().stopping()||!cloudCommand(0xA0A8)||Prepared::u16(cloudBuffer+2)<40)return false;
+    f=CaptStatus::decode(cloudBuffer);if(f.service||f.jam||f.cover||f.paper)return false;
+  }
   bool empty=!(Prepared::u16(cloudBuffer+12)&0x84);
   for(unsigned i=0;i<4;++i)empty=empty&&!Prepared::u16(cloudBuffer+18+i*2);
   // Acknowledged USB reset can clear counters. Require a fresh idle/empty
