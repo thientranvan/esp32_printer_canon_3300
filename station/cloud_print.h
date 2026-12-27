@@ -530,12 +530,17 @@ static bool cloudPrint(const Prepared::Job &job,unsigned base=0) {
     // ponytail: at most two unfinished impressions after the 20/12 bulk stall;
     // widen only after real USB traces establish the printer's buffer credits.
     ++number;uint32_t sideAt=millis();
-    if(number>2 && !cloudWait(3,number-2,60000))return cloudPrintFailed("pipeline_wait",base+number,side.page+1,0,0,number-2);
-    // A new sheet waits until the previous sheet is out (page_out). Every C0A0
-    // NAK on 2026122002/2026122601 (Máy 1 24-26/12, Máy 3 24/12) streamed it
-    // while the previous front printed; captdriver also waits page_out. The
-    // same sheet's front still follows its back, before it returns from duplex.
-    if(number>1 && side.flag!=2 && !cloudWait(2,number-1,60000))
+    // Duplex pre-stage (user-accepted risk, 27/12, ~0.5 s pick gap): a new
+    // sheet's back may be sent while the sheet in the path has not started its
+    // front, so it is fired before that front leaves. A third unfinished
+    // impression only here, previous sheet completed; fronts keep two (20/12).
+    bool early=number>2&&side.flag!=2&&job.plan[index-1].flag==2&&cloudCounters(c)&&c[1]+1<number&&c[3]+3>=number;
+    if(!early&&number>2 && !cloudWait(3,number-2,60000))return cloudPrintFailed("pipeline_wait",base+number,side.page+1,0,0,number-2);
+    // Otherwise a new sheet waits until the previous sheet is out (page_out).
+    // Every C0A0 NAK on 2026122002/2026122601 (Máy 1 24-26/12, Máy 3 24/12)
+    // streamed it while the previous front printed; captdriver also waits
+    // page_out. The same sheet's front still follows its back at once.
+    if(!early&&number>1 && side.flag!=2 && !cloudWait(2,number-1,60000))
       return cloudPrintFailed("sheet_out_wait",base+number,side.page+1,0,0,number-1);
     if(!cloudCheckpoint())return false;
     uint32_t rasterAt=millis();
@@ -547,11 +552,17 @@ static bool cloudPrint(const Prepared::Job &job,unsigned base=0) {
     unsigned bandNumber=0;
     for(auto band:page.bands){++bandNumber;
       // Poll status between bands (captdriver polls while streaming), at most
-      // every 500 ms. A started sheet idle for 10 s waits here in the status
-      // loop, not inside a C0A0 the printer NAKs for 30 s.
-      if(number>1&&uint32_t(millis()-polled)>=500){
+      // every 500 ms, 50 ms while pre-staging. A started sheet idle for 10 s
+      // waits here in the status loop, not inside a C0A0 the printer NAKs for 30 s.
+      if(number>1&&uint32_t(millis()-polled)>=(early?50u:500u)){
         polled=millis();if(!cloudCounters(c))return cloudPrintFailed("raster_status",base+number,side.page+1,bandNumber);
-        if(c[1]+c[2]+c[3]!=seen){seen=c[1]+c[2]+c[3];moved=millis();}
+        // The front started before this back was sent: stop at this band and
+        // hold the rest until that front is out; never stream through it (26/12).
+        if(early&&c[1]+1>=number){
+          captEvent('h',{int32_t(base+number),int32_t(bandNumber),int32_t(c[0]),int32_t(c[1]),int32_t(c[2]),int32_t(c[3])});
+          if(!cloudWait(2,number-1,60000))return cloudPrintFailed("sheet_out_wait",base+number,side.page+1,bandNumber,0,number-1);
+          early=false;polled=moved=millis();
+        }else if(c[1]+c[2]+c[3]!=seen){seen=c[1]+c[2]+c[3];moved=millis();}
         else if(c[1]>c[3]&&uint32_t(millis()-moved)>=10000){
           captEvent('w',{int32_t(base+number),int32_t(bandNumber),int32_t(c[0]),int32_t(c[1]),int32_t(c[2]),int32_t(c[3])});
           if(!cloudWait(3,c[3]+1,60000))return cloudPrintFailed("raster_stall",base+number,side.page+1,bandNumber,0,c[3]+1);

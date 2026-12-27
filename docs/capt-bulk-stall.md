@@ -166,3 +166,23 @@ cộng so sánh trước/sau, chưa phải thí nghiệm có kiểm soát.
 - Cổng chặn, pipeline, timeout và nhịp poll giữ nguyên như 2026122603.
 - `check_cloud.py` kiểm `t` gán thời gian chờ page_out cho đúng tờ mới;
   `check_capt_events.py` chạy `captRecordFrame` thật với frame 03/12.
+
+## 27/12/2026: 2026122702 — gửi sớm mặt sau tờ mới (rủi ro người dùng chấp nhận)
+
+Người dùng quyết rút khoảng kéo giấy giữa hai tờ hai mặt còn ~0,5 s, chấp nhận rủi ro, sẽ tự in thử
+sau khi OTA cả ba trạm. Bản quay về 2026122703 (mã 2603) chuẩn bị sẵn trên nhánh riêng.
+
+- Tờ mới (mặt sau) được gửi ngay sau khi FIRE mặt trước tờ đang trong máy, nếu mặt trước đó
+  **chưa started** (tờ đang in mặt sau hoặc đang đảo) và tờ trước nữa đã completed. Tờ mới
+  được FIRE trước khi mặt trước kia ra, máy in kéo giấy theo nhịp riêng.
+- Trong lúc gửi sớm, đọc A0A8 mỗi 50 ms ở ranh giới band. Thấy mặt trước started thì dừng,
+  ghi sự kiện `h`, giữ phần còn lại tới khi mặt trước exiting. Không có luồng raster tờ mới chạy
+  suốt một mặt trước đang in như 26/12 (56 band rồi NAK); phần dư tối đa ~50 ms + 1 band ngay
+  lúc mặt trước bắt đầu.
+- Mặt trước vẫn chờ completed ≥ N−2 (ca 20/12 không mở lại). Chỉ mặt sau gửi sớm mới là mặt
+  thứ ba chưa xong; trạng thái này chưa chạy trên phần cứng — đây là rủi ro đã chấp nhận.
+- Một mặt và trường hợp mặt trước đã started: giữ chờ exiting như 2026122603.
+- `check_cloud.py` chạy engine thật trên mô hình in hai mặt có thời gian (giả định I=2,5 s in,
+  R=1 s đảo, C ra→xong, P=0,5 s, F=1,5 s FIRE→kéo): khoảng kéo giấy 0,5 s (nhánh cũ 2,44 s);
+  với C=2,5 s mặt trước start giữa chừng, raster dừng ≤60 ms sau start và in xong. Kiểm cả
+  đột biến: tắt gửi sớm hoặc bỏ dừng đều fail. Thông số máy in là giả định, chưa đo.

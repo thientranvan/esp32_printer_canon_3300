@@ -159,7 +159,9 @@ Bản chẩn đoán sau 2026122002 thêm vào `printer.capt_transport`:
 `[at_ms, kind, count, ...]`. Kind: `s` A0A8 đổi (decoded, started, exiting,
 completed, byte 12, 13, 16; từ 2026122701 thêm STATUS0 = word byte 4–5, bit 2 theo
 captdriver là “buffer full”, chỉ ghi chưa dùng để quyết định), `t` sau E0A7 mỗi mặt cloud
-(side, ms chờ trước D0A9, ms E1A9→C0A0 cuối, ms C0A4→E0A7), `o` gửi E0A2/E0A3/E0A4 (opcode), `f` transfer lỗi
+(side, ms chờ trước D0A9, ms E1A9→C0A0 cuối, ms C0A4→E0A7), `h` (từ 2026122702) mặt sau
+tờ mới đang gửi trước thì mặt trước tờ trong máy bắt đầu in: dừng ở band, giữ phần còn lại tới khi
+mặt trước ra (side, band, decoded, started, exiting, completed), `o` gửi E0A2/E0A3/E0A4 (opcode), `f` transfer lỗi
 (opcode, error, endpoint, requested, actual), `g` mất USB, `c` USB nối (VID, PID),
 `e` bước engine lỗi (stage, side, band, offset), `p` tờ đang dở không cờ lỗi
 nên nới chờ thêm 4 phút (counter, target, decoded, started, exiting, completed;
@@ -169,6 +171,9 @@ chờ thêm 1 mặt completed, lỗi thì `engine_failure.stage=raster_stall`). 
 giống hệt; `at_ms` là lần đầu. Chỉ RAM, mất khi khởi động lại; chỉ dùng chẩn đoán.
 Từ 2026122602: tờ mới (mặt sau duplex hoặc trang một mặt) chỉ được gửi raster khi tờ
 trước đã ra (`exiting`); quá 60 s (+4 phút nếu tạm dừng) thì `engine_failure.stage=sheet_out_wait`.
+Từ 2026122702 (duplex): mặt sau tờ mới được gửi sớm khi mặt trước của tờ đang trong máy chưa
+started (tối đa 3 mặt chưa xong, tờ trước đã completed); mặt trước start giữa chừng thì sự kiện `h`
+và chờ exiting như trên. Một mặt giữ nguyên chờ exiting.
 `cloud.wait_reason=printer_power_cycle`: CAPT bulk timeout kéo dài 2 phút trong lúc chờ phục hồi;
 máy in cần tắt/bật một lần, trạm tự in tiếp từ tờ đã xác nhận. Trước 2 phút vẫn là `capt_transport`.
 

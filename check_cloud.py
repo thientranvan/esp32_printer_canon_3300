@@ -36,8 +36,31 @@ static struct {char state[24];} currentJob;
 static bool cancelled=false,catchUp=false,failRead=false,holdCompletion=false;
 static uint32_t tick=0,rasterTick=0,exitTick=0;static unsigned stallWaits=0,stallAt=0,sheetFlag=0;static bool holdExit=false;
 static uint32_t millis(){return tick;}
-static std::vector<std::vector<int32_t>> timing;
-static void captEvent(char k,std::initializer_list<int32_t> v={},const char* =nullptr){if(k=='t'){timing.emplace_back(v);return;}assert(k=='w');++stallWaits;}
+static std::vector<std::vector<int32_t>> timing;static unsigned holds=0;
+static void captEvent(char k,std::initializer_list<int32_t> v={},const char* =nullptr){if(k=='t'){timing.emplace_back(v);return;}if(k=='h'){++holds;return;}assert(k=='w');++stallWaits;}
+// Timed duplex engine for pre-staging: a back starts F after E0A7 or P after the
+// previous front leaves, prints I, returns R later as the front (its data must be
+// fired by then), which leaves I later and completes C after that.
+static bool model=false;static uint32_t I=2500,R=1000,C=1000,P=500,F=1500,pollTick=0,late=0;
+static std::vector<uint32_t> fired;static const uint32_t never=0xffffffffu;
+struct Times{uint32_t start,exit,done;};
+static std::vector<Times> engineTimes(){
+ std::vector<Times> t(fired.size(),Times{never,never,never});uint32_t out=0;
+ for(size_t b=0;b<fired.size();b+=2){
+  uint32_t s=std::max(fired[b]+F,b?out+P:0u);t[b].start=s;t[b].exit=s+I;
+  if(b+1==fired.size()){assert(tick<s+I+R);break;}
+  uint32_t back=s+I+R;assert(fired[b+1]<=back);
+  t[b].done=t[b+1].start=back;t[b+1].exit=back+I;t[b+1].done=back+I+C;out=t[b+1].exit;
+ }
+ return t;
+}
+static void sync(){if(!model)return;started=exiting=completed=0;for(auto &x:engineTimes()){started+=x.start<=tick;exiting+=x.exit<=tick;completed+=x.done<=tick;}}
+// 26/12: no front raster while any front prints; a new sheet's back at most one
+// 50 ms hold poll (+1 band) after the front in the path started.
+static void rasterCheck(){
+ sync();auto t=engineTimes();
+ for(unsigned f=2;f<=submitted;f+=2)if(t[f-1].start<=tick&&tick<t[f-1].exit){assert(sheetFlag!=2&&f==submitted);late=std::max(late,tick-t[f-1].start);}
+}
 static char failureStage[24]={};static unsigned failureSide=0,failurePage=0,failureBand=0,failureOffset=0,failureExpected=0,rasterCalls=0,rasterFailAt=0;
 static bool cloudPrintFailed(const char *stage,unsigned side,unsigned page,unsigned band=0,unsigned offset=0,unsigned expected=0){strncpy(failureStage,stage,23);failureSide=side;failurePage=page;failureBand=band;failureOffset=offset;failureExpected=expected;return false;}
 static unsigned waits=0,previousSessionWaits=0;
@@ -51,8 +74,9 @@ static void captSelectPaper(unsigned n){assert(n==1);}
 static bool cloudCheckpoint(){return !cancelled;}
 static void cloudPut16(uint8_t *p,unsigned n){p[0]=n;p[1]=n>>8;}
 static void cloudPut32(uint8_t *p,uint32_t n){cloudPut16(p,n);cloudPut16(p+2,n>>16);}
-static bool cloudCounters(unsigned *c){c[0]=decoded;c[1]=started;c[2]=exiting;c[3]=completed;cloudPut16(cloudBuffer+12,processing&&decoded!=completed?0x80:0);return !failRead;}
+static bool cloudCounters(unsigned *c){if(model){tick+=pollTick;sync();}c[0]=decoded;c[1]=started;c[2]=exiting;c[3]=completed;cloudPut16(cloudBuffer+12,processing&&decoded!=completed?0x80:0);return !failRead;}
 static bool cloudWait(unsigned index,unsigned target,unsigned,bool=false){
+ if(model&&index){for(uint32_t end=tick+60000;;tick+=200){sync();if((index==2?exiting:completed)>=target)return true;if(tick>=end)return false;}}
  // Printing can start while raster memory remains occupied. Only page_out
  // permits reusing either slot; fake completion remains independently behind.
  if(index==2){assert(target<=submitted);if(holdExit&&target>exiting)return false;tick+=exitTick;exiting=target;return true;}
@@ -67,11 +91,12 @@ static bool cloudCommand(unsigned op,const uint8_t *p=nullptr,size_t n=0,bool re
  if(op==0xE0A5)decoded=started=exiting=submitted=completed=0;
  if(op==0xE1A9){assert(n==8 && p[0]==2 && p[1]==1);if(rejectPaper)return false;}
  // 26/12: a new sheet's raster streamed while the previous sheet printed.
- if(op==0xD0A9){sheetFlag=p[9]&6;assert(n==64 && !reply && decoded-completed<2 && (sheetFlag==2||exiting>=submitted));flags.push_back(sheetFlag);}
- if(op==0xC0A0){assert(n && !reply && (sheetFlag==2||started<=exiting));tick+=rasterTick;if(++rasterCalls==rasterFailAt)return false;}
+ if(op==0xD0A9){sheetFlag=p[9]&6;sync();assert(n==64 && !reply);flags.push_back(sheetFlag);
+  if(model)assert(submitted+1-completed<=(sheetFlag==2?2u:3u));else assert(decoded-completed<2 && (sheetFlag==2||exiting>=submitted));}
+ if(op==0xC0A0){assert(n && !reply);if(model)rasterCheck();else assert(sheetFlag==2||started<=exiting);tick+=rasterTick;if(++rasterCalls==rasterFailAt)return false;}
  if(op==0xC0A4)++decoded;
- if(op==0xE0A7){++submitted;started=submitted;assert(Prepared::u16(p)==submitted);}
- if(op==0xE0A9){assert(completed==submitted);++releases;}
+ if(op==0xE0A7){++submitted;if(model){fired.push_back(tick);sync();}else started=submitted;assert(Prepared::u16(p)==submitted);}
+ if(op==0xE0A9){sync();assert(completed==submitted);++releases;}
  return true;
 }
 '''
@@ -134,7 +159,18 @@ int main(){
  rasterTick=1;exitTick=3000;unsigned stalls=stallWaits;assert(cloudPrint(s)&&completed==4&&stallWaits==stalls);rasterTick=exitTick=0;
  assert(timing.size()==4);for(unsigned i=0;i<4;++i)assert(timing[i].size()==4&&timing[i][0]==int(i+1)&&timing[i][2]==20&&timing[i][3]==0);
  assert(timing[0][1]==0&&timing[1][1]==0&&timing[2][1]==3000&&timing[3][1]==0);
- puts("PASS: production cloud engine, duplex order, pipeline, one reservation/release, no retry on failure, band-boundary stall wait, new sheet only after previous sheet out, per-side gap timing");
+ // Pre-staging on the timed engine: each new back is fired before the front in
+ // the path leaves, so sheets follow at the engine's own P (was ~3 s).
+ Prepared::Job d;d.pages={{parameters,{}}};for(int i=0;i<100;++i)d.pages[0].bands.push_back({band.data(),1});
+ for(int k=0;k<6;++k){d.plan.push_back({0,4});d.plan.push_back({0,2});}
+ auto run=[&](uint32_t complete){model=true;C=complete;fired.clear();late=holds=0;decoded=started=exiting=submitted=completed=reservations=releases=rasterCalls=0;flags.clear();
+  rasterTick=8;pollTick=10;bool ok=cloudPrint(d);rasterTick=pollTick=0;model=false;return ok&&completed==12&&releases==1;};
+ assert(run(1000)&&holds==0&&late==0);
+ auto t=engineTimes();for(unsigned k=1;k<6;++k)assert(t[2*k].start-t[2*k-1].exit==P);
+ // Slow exit-to-complete: the front starts mid pre-stage; the rest is held until
+ // it is out (no streaming through it), and the job still finishes.
+ assert(run(2500)&&holds>0&&late>0&&late<=60);
+ puts("PASS: production cloud engine, duplex order, pipeline, one reservation/release, no retry on failure, band-boundary stall wait, new sheet only after previous sheet out, per-side gap timing, duplex pre-stage 0.5 s pick gap with front-start hold");
 }
 '''
 compiler = shutil.which('clang++') or shutil.which('g++')
