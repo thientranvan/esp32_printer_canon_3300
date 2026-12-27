@@ -26,7 +26,7 @@ harness = r'''
 using std::min;
 static unsigned decoded=0, started=0, exiting=0, submitted=0, completed=0, reservations=0, releases=0;
 static bool rejectPaper=false,processing=true;
-static bool cloudTracking=false,cloudPreflight=false,cloudCompletingDuplex=false;static PrintRecovery::Checkpoint cloudRecovery;
+static bool cloudTracking=false,cloudPreflight=false,cloudCompletingDuplex=false,cloudMisprintSeen=false,cloudMisprintHalt=false;static PrintRecovery::Checkpoint cloudRecovery;
 static uint8_t cloudBuffer[4096];
 static int cloudLock=0,jobLock=0;
 #define portENTER_CRITICAL(x) (void)(x)
@@ -105,7 +105,9 @@ int main(){
  uint8_t parameters[64]={};std::vector<uint8_t> band(10000,0x33);
  Prepared::Job j;j.pages={ {parameters,{{band.data(),band.size()}}}, {parameters,{{band.data(),1}}}, {parameters,{{band.data(),1}}} };
  j.plan={{1,4},{0,2},{2,0}};
- assert(cloudPrint(j));assert(reservations==1 && releases==1 && decoded==3 && completed==3);
+ // A new session never inherits the previous session's misprint halt.
+ cloudMisprintSeen=cloudMisprintHalt=true;
+ assert(cloudPrint(j));assert(reservations==1 && releases==1 && decoded==3 && completed==3);assert(!cloudMisprintSeen&&!cloudMisprintHalt);
  assert((flags==std::vector<int>{4,2,0}));assert(cloudView.submitted==3);
  decoded=started=submitted=completed=reservations=releases=0;rejectPaper=true;
  assert(!cloudPrint(j));assert(reservations==1 && releases==0 && decoded==0);
@@ -246,12 +248,14 @@ fault_harness=r'''
 #include <cassert>
 #include <cstring>
 #include <cstdio>
+#include <initializer_list>
 static uint8_t cloudBuffer[4096];static int cloudLock=0,jobLock=0;
 #define portENTER_CRITICAL(x) (void)(x)
 #define portEXIT_CRITICAL(x) (void)(x)
 #define pdMS_TO_TICKS(x) (x)
 static struct {unsigned completed;} cloudView;
-static PrintRecovery::Checkpoint cloudRecovery;static bool cloudTracking=true,cloudCompletingDuplex=false;
+static PrintRecovery::Checkpoint cloudRecovery;static bool cloudTracking=true,cloudCompletingDuplex=false,cloudMisprintSeen=false,cloudMisprintHalt=false;
+static void captEvent(char,std::initializer_list<int32_t> ={},const char* =nullptr){assert(false);}
 static struct {bool value=false;bool load(){return value;}} ippBusy;
 static uint32_t cloudFaultTime=0,tick=0;
 static uint32_t millis(){return tick;}
@@ -327,7 +331,7 @@ wait_harness=r"""
 #include <cstdio>
 #include <initializer_list>
 #define pdMS_TO_TICKS(x) (x)
-static uint32_t tick=0,cloudFaultTime=0,doneAt=0,pauses=0;static unsigned startedSheets=3;static char reason[24];
+static uint32_t tick=0,cloudFaultTime=0,doneAt=0,pauses=0;static unsigned startedSheets=3;static char reason[24];static bool cloudMisprintHalt=false;
 static uint32_t millis(){return tick;}
 static void vTaskDelay(unsigned n){tick+=n;}
 static void cloudHeartbeat(){}
@@ -346,5 +350,105 @@ int main(){
 with tempfile.TemporaryDirectory() as folder:
     cpp=Path(folder,'wait.cpp');cpp.write_text(wait_harness+wait_engine+wait_main)
     binary=str(Path(folder,'wait'))
+    subprocess.run([compiler,*flags,str(cpp),'-o',binary],check=True)
+    subprocess.run([binary],check=True)
+
+# Misprint halt (Máy 1 27/12 job_ab49ca99): production cloudCounters + cloudWait +
+# cloudResetInterruptedSession on a timed fake printer replaying that chain.
+chain_engine=source[source.index('static bool cloudCounters('):source.index('static bool cloudInfo(')]+source[source.index('static bool cloudResetInterruptedSession('):source.index('static bool cloudPrint(')]
+chain_harness=r"""
+#include "station/prepared_job.h"
+#include "station/capt_status.h"
+#include "station/print_recovery.h"
+#include "station/job_control.h"
+#include <atomic>
+#include <cassert>
+#include <cstring>
+#include <cstdio>
+#include <initializer_list>
+#include <string>
+static uint8_t cloudBuffer[4096];static int cloudLock=0,jobLock=0;
+#define portENTER_CRITICAL(x) (void)(x)
+#define portEXIT_CRITICAL(x) (void)(x)
+#define pdMS_TO_TICKS(x) (x)
+static struct {unsigned completed;} cloudView;
+static PrintRecovery::Checkpoint cloudRecovery;
+static bool cloudTracking=true,cloudCompletingDuplex=false,cloudMisprintSeen=false,cloudMisprintHalt=false;
+static struct {bool load(){return false;}} ippBusy;
+static uint32_t cloudFaultTime=0,tick=0;
+static uint32_t millis(){return tick;}
+static PrintControl::Job currentJob;
+static PrintControl::Job jobSnapshot(){return currentJob;}
+static void jobProgress(unsigned,unsigned n){currentJob.completed=n;}
+static void jobRecoveryProgress(const PrintRecovery::Checkpoint &p){currentJob.completed=p.confirmed;}
+static void jobPrinterSession(unsigned n){currentJob.printerSession=n;}
+static std::string reasons;static unsigned pauses=0,halts=0,clears=0;
+static void cloudState(const char *,const char * ="",const char *r=""){reasons+=r;reasons+=' ';}
+static void cloudHeartbeat(){}
+static void captEvent(char k,std::initializer_list<int32_t> v={},const char* =nullptr){if(k=='p')++pauses;else{assert(k=='m'&&v.size()==4&&v.begin()[1]==3&&v.begin()[3]==2);++halts;}}
+static std::atomic<unsigned> printerEpoch{1};
+static struct {bool connected=true,responsive=true,recovering=false;} usb;
+static decltype(usb) readUSB(){return usb;}
+static bool cloudPollPaper(bool=false){return true;}
+static int captPaperPresent(unsigned n){assert(n==1);return 1;}
+static void vTaskDelay(unsigned n){tick+=n;}
+static void put16(uint8_t *p,unsigned n){p[0]=n;p[1]=n>>8;}
+// Counters frozen at 3/3/2/2 (side 3 = early-sent back of sheet 2 started);
+// engine bits 0x84, 0x04 at 2 s, 0 at 3 s; frame[13]=0x02; misprint at 4 s
+// until E0A3. fault: another flag from 4 s to 64 s; moveAt: side 4 decodes.
+static bool misprint=false,cleaned=false,errorBit=true,withMisprint=true;static unsigned fault=0,moveAt=0;
+static bool cancelCapt(unsigned owner,bool report){assert(owner==42&&!report);cleaned=true;return true;}
+static const unsigned CloudOwner=42;
+static bool cloudCommand(unsigned op,const uint8_t * =nullptr,size_t =0){
+ memset(cloudBuffer,0,sizeof(cloudBuffer));put16(cloudBuffer+2,6);
+ if(op==0xE0A2){++clears;errorBit=false;return true;}
+ if(op==0xE0A3){++clears;misprint=false;return true;}
+ if(op==0xA2A0){put16(cloudBuffer+2,8);put16(cloudBuffer+6,9);}
+ if(op!=0xA0A8){assert(op==0xA2A0||op==0xA3A2);return true;}
+ put16(cloudBuffer+2,60);if(cleaned)return true; // verified empty session
+ if(withMisprint&&tick>=4000&&tick<4200)misprint=true;
+ bool other=fault&&tick>=4000&&tick<64000;
+ cloudBuffer[12]=tick<2000?0x84:tick<3000?0x04:0;cloudBuffer[13]=(errorBit&&tick>=2000?2:0)|(other&&fault==0x40?0x40:0);
+ put16(cloudBuffer+16,(misprint?0x80:0)|(other&&fault!=0x40?fault:0));
+ unsigned c[4]={moveAt&&tick>=moveAt?4u:3u,3,2,2};for(int i=0;i<4;++i)put16(cloudBuffer+18+i*2,c[i]);
+ return true;
+}
+static void reset(){tick=cloudFaultTime=0;misprint=cleaned=false;errorBit=withMisprint=true;fault=moveAt=0;pauses=halts=clears=0;reasons.clear();
+ cloudTracking=true;cloudMisprintSeen=cloudMisprintHalt=false;
+ cloudRecovery.begin("job",{4,2,4,2},1);cloudRecovery.started=true;
+ currentJob.begin("job","cloud",true);currentJob.total=4;currentJob.printerSession=7;currentJob.sessionEpoch=1;}
+static bool has(const char *r){return reasons.find(r)!=std::string::npos;}
+"""
+chain_main=r"""
+int main(){
+ // Misprint at 4 s, E0A2/E0A3 clear the flag, engine stays stopped: decode_wait
+ // fails 30 s after the halt (was 20 s + 240 s printer_paused).
+ reset();assert(!cloudWait(0,4,20000,true));
+ assert(halts==1&&pauses==0&&clears==2&&!misprint&&tick==34000&&!has("printer_paused"));
+ // Cleanup at once (was 120 s sheet_in_path), replay from the confirmed sheet 2.
+ cloudTracking=false;uint32_t at=tick;
+ assert(cloudResetInterruptedSession()&&cleaned&&tick==at&&!has("sheet_in_path"));
+ assert(cloudRecovery.confirmed==2&&cloudRecovery.restart(1,true)&&cloudRecovery.base==2);
+ // Cold engine, no misprint: unchanged 20 s + 4 min pause, then 120 s in-path wait.
+ reset();withMisprint=false;assert(!cloudWait(0,4,20000,true));
+ assert(halts==0&&pauses==1&&tick==260000&&has("printer_paused"));
+ cloudTracking=false;at=tick;assert(cloudResetInterruptedSession()&&cleaned&&tick==at+120000&&has("sheet_in_path"));
+ // Misprint, then the printer moves on by itself within 30 s: no failure.
+ reset();moveAt=20000;assert(cloudWait(0,4,20000,true)&&halts==0&&pauses==0&&tick==20000);
+ // Counters moved after the misprint: that episode is over; a later stop with
+ // no new misprint is the old pause path (60 s + 4 min), not a halt.
+ reset();moveAt=20000;assert(!cloudWait(3,3,60000)&&halts==0&&pauses==1&&tick==300200);
+ // Jam / cover / paper with the misprint: wait as before for the operator;
+ // the 30 s count starts only once that fault is gone (64 s), printer resumes at 70 s.
+ for(unsigned f:{0x100u,0x4000u,0x40u}){reset();fault=f;moveAt=70000;
+  assert(cloudWait(0,4,20000,true)&&halts==0&&pauses==0&&tick==70000&&has("printer_fault"));}
+ // Same fault left in place forever would still wait; it clears, nothing moves: halt 30 s later.
+ reset();fault=0x100;assert(!cloudWait(0,4,20000,true)&&halts==1&&pauses==0&&tick==94000);
+ puts("PASS: production misprint halt (Máy 1 27/12): fail 30 s after a misprint stops the engine, cleanup without sheet_in_path wait, replay from confirmed sheet; cold/jam/cover/paper unchanged");
+}
+"""
+with tempfile.TemporaryDirectory() as folder:
+    cpp=Path(folder,'chain.cpp');cpp.write_text(chain_harness+chain_engine+chain_main)
+    binary=str(Path(folder,'chain'))
     subprocess.run([compiler,*flags,str(cpp),'-o',binary],check=True)
     subprocess.run([binary],check=True)

@@ -363,6 +363,10 @@ static bool lanResetInterruptedSession(uint32_t owner,PrintRecovery::Checkpoint 
 }
 static PrintRecovery::Checkpoint cloudRecovery;
 static bool cloudTracking=false,cloudPreflight=false,cloudCompletingDuplex=false;static uint32_t cloudFaultTime=0;
+// Misprint stall (Máy 1 27/12 job_ab49ca99): misprint seen since the counters
+// last moved, engine stopped (no 0x84), no other fault. There 20+240 s
+// printer_paused and 120 s sheet_in_path moved nothing; cleanup + replay did.
+static bool cloudMisprintSeen=false,cloudMisprintHalt=false;
 static bool cloudPollPaper(bool force=false) {
   static uint32_t queriedAt=0;
   if(!force&&queriedAt&&uint32_t(millis()-queriedAt)<500)return true;
@@ -404,12 +408,21 @@ static bool cloudCounters(unsigned *c) {
     // 26/12). The episode ends when the bits drop; opening the cover re-arms.
     if(!(clearError||clearMisprint)||flags.cover)clearSent=false;
     bool idle=!(cloudBuffer[12]&0x84)&&((c[1]==c[3]&&c[2]==c[3])||flags.jam||flags.paper||misprint);
+    static unsigned frozen[4];static uint32_t haltAt;
+    if(memcmp(frozen,c,sizeof(frozen))){memcpy(frozen,c,sizeof(frozen));cloudMisprintSeen=false;}
+    cloudMisprintSeen|=misprint&&cloudTracking&&!strcmp(j.source,"cloud");
+    bool halt=cloudMisprintSeen&&!(cloudBuffer[12]&0x84)&&!(flags.service||flags.jam||flags.cover||flags.paper||paperBlocked);
+    if(halt&&!cloudMisprintHalt)haltAt=millis();
+    cloudMisprintHalt=halt;
     if(cloudTracking&&j.printerSession&&j.sessionEpoch==printerEpoch.load()&&
        !flags.service&&!flags.cover&&paper==1&&(clearError||clearMisprint)&&idle&&!clearSent){
       clearSent=true;
       if((clearError&&!cloudCommand(0xE0A2))||(clearMisprint&&!cloudCommand(0xE0A3)))return false;
       // Re-read status; an ACK alone never means paper is available or ready.
     }
+    // Halted 30 s (counters frozen): fail now; the caller's stage is recorded
+    // and the recovery loop cleans the session, replaying from confirmed sheets.
+    if(halt&&uint32_t(millis()-haltAt)>=30000){captEvent('m',{int32_t(c[0]),int32_t(c[1]),int32_t(c[2]),int32_t(c[3])});return false;}
     if(flags.service)cloudCommand(0xA2A2);
     if(!blocked){
       if(waited)cloudFaultTime+=uint32_t(millis()-waitStart);
@@ -431,11 +444,13 @@ static bool cloudWait(unsigned counter,unsigned value,uint32_t limit,bool exact=
     cloudHeartbeat();vTaskDelay(pdMS_TO_TICKS(200));
     // A started, unfinished sheet with no fault flag (cloudCounters returned)
     // is a printer pause, e.g. cooling, not a lost session: allow 4 more min.
-    if(!paused&&c[1]>c[3]&&uint32_t(millis()-start)>=limit){
+    // Not after a misprint halted the engine: nothing resumed there (27/12);
+    // cloudCounters ends that wait after 30 s halted.
+    if(!paused&&!cloudMisprintHalt&&c[1]>c[3]&&uint32_t(millis()-start)>=limit){
       paused=true;limit+=240000;captEvent('p',{int32_t(counter),int32_t(value),int32_t(c[0]),int32_t(c[1]),int32_t(c[2]),int32_t(c[3])});
       cloudState("waiting_printer","Printer paused with a sheet in progress and no fault flag; waiting up to 4 more minutes","printer_paused");
     }
-  }while(uint32_t(millis()-start)<limit);
+  }while(cloudMisprintHalt||uint32_t(millis()-start)<limit);
   return false;
 }
 static bool cloudInfo(unsigned id,unsigned stage,unsigned page) {
@@ -474,7 +489,10 @@ static bool cloudResetInterruptedSession(bool transportReset=false) {
   if(f.service||f.jam||f.cover||f.paper)return false;
   // Discard while a started sheet was still in the path wasted it and
   // preceded wedged printers. Wait, bounded, until started==completed.
-  for(uint32_t at=millis();Prepared::u16(cloudBuffer+20)!=Prepared::u16(cloudBuffer+24)&&uint32_t(millis()-at)<120000;){
+  // Not when a misprint halted the engine: 120 s moved nothing and the
+  // cleanup after it succeeded with the sheet still counted (Máy 1 27/12).
+  bool halted=cloudMisprintHalt&&!(Prepared::u16(cloudBuffer+12)&0x84);
+  for(uint32_t at=millis();!halted&&Prepared::u16(cloudBuffer+20)!=Prepared::u16(cloudBuffer+24)&&uint32_t(millis()-at)<120000;){
     cloudState("waiting_printer","Waiting for the sheet in progress to leave the printer before cleanup","sheet_in_path");
     cloudHeartbeat();vTaskDelay(pdMS_TO_TICKS(500));
     if(jobSnapshot().stopping()||!cloudCommand(0xA0A8)||Prepared::u16(cloudBuffer+2)<40)return false;
@@ -498,7 +516,7 @@ static bool cloudResetInterruptedSession(bool transportReset=false) {
   return true;
 }
 static bool cloudPrint(const Prepared::Job &job,unsigned base=0) {
-  cloudTracking=false;cloudPreflight=true;cloudCompletingDuplex=false;
+  cloudTracking=false;cloudPreflight=true;cloudCompletingDuplex=false;cloudMisprintSeen=cloudMisprintHalt=false;
   captSelectPaper(1); // Cloud jobs explicitly select Cassette 1 below.
   if(!cloudCommand(0xA1A1) || Prepared::u16(cloudBuffer+2)<8 || Prepared::u16(cloudBuffer+6)!=0x2A94)return cloudPrintFailed("preflight_model",0,0);
   // Read-only preflight: an unfinished old session is not a paper/cover fault.

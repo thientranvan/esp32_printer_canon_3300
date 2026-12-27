@@ -8,8 +8,10 @@ harness=r'''
 #include <cassert>
 #include <cstring>
 #include <cstdio>
+#include <initializer_list>
 static unsigned now=1,cloudFaultTime=0,clears=0,waits=0;
-static bool cloudTracking=true,cloudCompletingDuplex=false,cancel=false,physicalPaperRequest=false;static int paper=0;
+static bool cloudTracking=true,cloudCompletingDuplex=false,cancel=false,physicalPaperRequest=false,cloudMisprintSeen=false,cloudMisprintHalt=false;static int paper=0;
+static void captEvent(char,std::initializer_list<int32_t> ={},const char* =nullptr){assert(false);}
 static struct {bool value=false;bool load(){return value;}} ippBusy;
 static uint8_t cloudBuffer[64];static int cloudLock=0,jobLock=0;
 #define portENTER_CRITICAL(x) (void)(x)

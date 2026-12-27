@@ -23,7 +23,7 @@ static unsigned millis(){return tick;}
 static void vTaskDelay(unsigned n){tick+=n;}
 static void cloudHeartbeat(){}
 static void cloudState(const char*,const char*,const char*){}
-static bool cleaned=false,rejectCleanup=false,paperLoaded=true;
+static bool cleaned=false,rejectCleanup=false,paperLoaded=true,cloudMisprintHalt=false;
 static bool cloudPollPaper(bool){return true;}
 static int captPaperPresent(unsigned source){assert(source==1);return paperLoaded;}
 static std::vector<unsigned> ops;

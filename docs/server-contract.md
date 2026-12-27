@@ -167,7 +167,8 @@ mặt trước ra (side, band, decoded, started, exiting, completed), `o` gửi 
 nên nới chờ thêm 4 phút (counter, target, decoded, started, exiting, completed;
 `cloud.wait_reason=printer_paused`), `w` dừng gửi raster giữa band vì tờ đã
 started không tiến 10 s (side, band, decoded, started, exiting, completed; sau đó
-chờ thêm 1 mặt completed, lỗi thì `engine_failure.stage=raster_stall`). `count` là số lần lặp liên tiếp
+chờ thêm 1 mặt completed, lỗi thì `engine_failure.stage=raster_stall`). `m` (từ 2026122704) misprint đã
+làm engine dừng 30 s, counter đứng yên: bỏ phiên, dọn và in lại từ tờ đã xác nhận (decoded, started, exiting, completed). `count` là số lần lặp liên tiếp
 giống hệt; `at_ms` là lần đầu. Chỉ RAM, mất khi khởi động lại; chỉ dùng chẩn đoán.
 Từ 2026122602: tờ mới (mặt sau duplex hoặc trang một mặt) chỉ được gửi raster khi tờ
 trước đã ra (`exiting`); quá 60 s (+4 phút nếu tạm dừng) thì `engine_failure.stage=sheet_out_wait`.

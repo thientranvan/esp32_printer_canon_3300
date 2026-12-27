@@ -186,3 +186,27 @@ sau khi OTA cả ba trạm. Bản quay về 2026122703 (mã 2603) chuẩn bị s
   R=1 s đảo, C ra→xong, P=0,5 s, F=1,5 s FIRE→kéo): khoảng kéo giấy 0,5 s (nhánh cũ 2,44 s);
   với C=2,5 s mặt trước start giữa chừng, raster dừng ≤60 ms sau start và in xong. Kiểm cả
   đột biến: tắt gửi sớm hoặc bỏ dừng đều fail. Thông số máy in là giả định, chưa đo.
+
+## 27/12/2026: misprint dừng engine — thất bại sau 30 s, dọn phiên ngay (2026122704)
+
+Ca thật (người dùng báo, không có bản log trong repo): Máy 1, job_ab49ca99. Tờ 25 (mặt 49
+gửi sớm) started thì engine dừng (frame[12] 0x84→0x04, frame[13]=0x02), misprint
+frame[16]&0x80 lúc 06:46:54 UTC; E0A2/E0A3 lúc 06:46:59 tắt cờ, counter đứng 3/3/2/2.
+Nhánh cũ: `decode_wait` chờ 20 s + 240 s `printer_paused`, rồi `sheet_in_path` 120 s; tới
+06:53:15 dọn phiên thành công (tờ vẫn được đếm trong máy) và in lại tờ 25–26 đúng. Hai
+khoảng chờ không làm máy tiến thêm gì.
+
+- `cloudCounters`: job cloud đang theo dõi thấy misprint từ lần counter đổi gần nhất (kể cả
+  sau khi E0A3 tắt cờ) và engine dừng (frame[12]&0x84 = 0), không có service/jam/cover/
+  paper/thiếu giấy: liên tục 30 s như vậy thì trả lỗi, sự kiện `m`. Bước đang chờ ghi stage
+  của nó (`decode_wait`, `sheet_out_wait`...). Counter đổi thì hết ca misprint đó.
+- `cloudWait` không nới 240 s trong trạng thái này, cũng không hết hạn sớm hơn mốc 30 s.
+- `cloudResetInterruptedSession` bỏ chờ `sheet_in_path` khi lỗi do ca này và A0A8 mới đọc
+  vẫn không có 0x84; dọn phiên, in lại từ tờ đã xác nhận như cũ.
+- Không đổi: máy nguội không misprint (vẫn 4 phút), jam/cover/giấy (chờ người xử lý; 30 s
+  chỉ tính từ lúc lỗi đó hết), engine còn 0x84.
+- `check_cloud.py` chạy mã thật trên máy in giả lặp lại chuỗi trên: thất bại 30 s sau
+  misprint (nhánh cũ 260 s), cleanup không chờ, in lại từ tờ 2 của phiên; ca nguội, tự chạy
+  tiếp, jam/cover/giấy giữ nguyên. Đột biến từng điều kiện đều làm check fail.
+- Rủi ro: cleanup với tờ còn trong đường giấy mới thấy thành công đúng một lần (ca này); nếu
+  máy tự chạy tiếp sau >30 s dừng vì misprint thì phiên bị dọn, tờ dở bị bỏ và in lại.
