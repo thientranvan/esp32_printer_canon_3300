@@ -2,7 +2,7 @@
 from pathlib import Path
 import os,subprocess,tempfile
 s=Path('station/capt_transport.h').read_text()
-block=s[s.index('// RAM-only diagnostic ring'):s.index('static String captTransportJSON(')]
+block=s[s.index('// RAM-only diagnostic ring'):s.index('static String captTransportJSON(')]+s[s.index('static portMUX_TYPE captTelemetryLock'):s.index('static void captObserve(')]
 prefix=r'''
 #include <atomic>
 #include <algorithm>
@@ -12,6 +12,7 @@ prefix=r'''
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include "station/capt_status.h"
 using std::min;
 struct String:std::string{String(const char *s=""):std::string(s){}String(const std::string &s):std::string(s){}
  template<class T>String operator+(T v)const{return String(std::string(*this)+std::to_string(v));}
@@ -42,10 +43,15 @@ int main(){
  assert(j=="[[400,\"f\",2,49312,263,1,4092,512],[500,\"e\",1,\"raster\",39,18,0]]");
  for(int i=0;i<40;++i)captEvent('o',{i});
  assert(captEventTotal==45&&captEventsJSON(32).find("[500,\"o\",1,8]")==1&&captEventsJSON(99)==captEventsJSON(32));
- puts("PASS: CAPT event ring dedupes, wraps at 32 and keeps the first C0A0 failure across later status failures");
+ // Máy 1 frame stuck at 4/3/3/2 (03/12): STATUS0 0x8c14, bit 2 (buffer full) set.
+ const char *hex="a8a03c00148c00000f000000000040000000040003000300020000005600000005000000550605000000000004000000020000000000000000000100";
+ uint8_t frame[60];for(int i=0;i<60;++i)sscanf(hex+2*i,"%2hhx",&frame[i]);
+ tick=600;captRecordFrame(frame,60);captRecordFrame(frame,60);
+ assert(captEventsJSON(1)=="[[600,\"s\",2,4,3,3,2,0,0,0,35860]]"&&(35860&4));
+ puts("PASS: CAPT event ring dedupes, wraps at 32, keeps the first C0A0 failure across later status failures, logs A0A8 STATUS0");
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
  p=Path(tmp)/'test.cpp';p.write_text(prefix+block+main);exe=Path(tmp)/'test'
- subprocess.run(['c++','-std=c++11','-fsanitize=address,undefined',str(p),'-o',str(exe)],check=True)
+ subprocess.run(['c++','-std=c++11','-fsanitize=address,undefined','-I',str(Path.cwd()),str(p),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

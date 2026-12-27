@@ -157,7 +157,9 @@ Bản chẩn đoán sau 2026122002 thêm vào `printer.capt_transport`:
 `error`, `endpoint`, `requested_bytes`, `actual_bytes`, `at_ms` theo uptime) và
 `events`: 12 sự kiện CAPT mới nhất (`/printer/status`: 32), mỗi mục
 `[at_ms, kind, count, ...]`. Kind: `s` A0A8 đổi (decoded, started, exiting,
-completed, byte 12, 13, 16), `o` gửi E0A2/E0A3/E0A4 (opcode), `f` transfer lỗi
+completed, byte 12, 13, 16; từ 2026122701 thêm STATUS0 = word byte 4–5, bit 2 theo
+captdriver là “buffer full”, chỉ ghi chưa dùng để quyết định), `t` sau E0A7 mỗi mặt cloud
+(side, ms chờ trước D0A9, ms E1A9→C0A0 cuối, ms C0A4→E0A7), `o` gửi E0A2/E0A3/E0A4 (opcode), `f` transfer lỗi
 (opcode, error, endpoint, requested, actual), `g` mất USB, `c` USB nối (VID, PID),
 `e` bước engine lỗi (stage, side, band, offset), `p` tờ đang dở không cờ lỗi
 nên nới chờ thêm 4 phút (counter, target, decoded, started, exiting, completed;

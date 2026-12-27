@@ -34,9 +34,10 @@ static int cloudLock=0,jobLock=0;
 static struct { unsigned submitted; } cloudView;
 static struct {char state[24];} currentJob;
 static bool cancelled=false,catchUp=false,failRead=false,holdCompletion=false;
-static uint32_t tick=0,rasterTick=0;static unsigned stallWaits=0,stallAt=0,sheetFlag=0;static bool holdExit=false;
+static uint32_t tick=0,rasterTick=0,exitTick=0;static unsigned stallWaits=0,stallAt=0,sheetFlag=0;static bool holdExit=false;
 static uint32_t millis(){return tick;}
-static void captEvent(char k,std::initializer_list<int32_t> ={},const char* =nullptr){assert(k=='w');++stallWaits;}
+static std::vector<std::vector<int32_t>> timing;
+static void captEvent(char k,std::initializer_list<int32_t> v={},const char* =nullptr){if(k=='t'){timing.emplace_back(v);return;}assert(k=='w');++stallWaits;}
 static char failureStage[24]={};static unsigned failureSide=0,failurePage=0,failureBand=0,failureOffset=0,failureExpected=0,rasterCalls=0,rasterFailAt=0;
 static bool cloudPrintFailed(const char *stage,unsigned side,unsigned page,unsigned band=0,unsigned offset=0,unsigned expected=0){strncpy(failureStage,stage,23);failureSide=side;failurePage=page;failureBand=band;failureOffset=offset;failureExpected=expected;return false;}
 static unsigned waits=0,previousSessionWaits=0;
@@ -54,7 +55,7 @@ static bool cloudCounters(unsigned *c){c[0]=decoded;c[1]=started;c[2]=exiting;c[
 static bool cloudWait(unsigned index,unsigned target,unsigned,bool=false){
  // Printing can start while raster memory remains occupied. Only page_out
  // permits reusing either slot; fake completion remains independently behind.
- if(index==2){assert(target<=submitted);if(holdExit&&target>exiting)return false;exiting=target;return true;}
+ if(index==2){assert(target<=submitted);if(holdExit&&target>exiting)return false;tick+=exitTick;exiting=target;return true;}
  if(index==0){assert(decoded==target);return true;}
  assert(index==3 && target<=submitted);if(stallWaits)stallAt=stallAt?stallAt:rasterCalls;if(holdCompletion&&target>completed)return false;completed=target;exiting=std::max(exiting,target);return true;
 }
@@ -127,7 +128,13 @@ int main(){
  // Simplex: each page waits for the previous page out too (asserted at D0A9/C0A0).
  holdExit=false;s.plan={{0,0},{0,0},{0,0}};decoded=started=exiting=submitted=completed=reservations=releases=0;flags.clear();
  assert(cloudPrint(s)&&completed==3&&releases==1);
- puts("PASS: production cloud engine, duplex order, pipeline, one reservation/release, no retry on failure, band-boundary stall wait, new sheet only after previous sheet out");
+ // Gap measurement: each E0A7 logs (side, admission wait, raster, C0A4..E0A7);
+ // only the new sheet (side 3) carries the page_out wait, fronts send at once.
+ s.plan={{0,4},{0,2},{0,4},{0,2}};decoded=started=exiting=submitted=completed=reservations=releases=0;flags.clear();timing.clear();
+ rasterTick=1;exitTick=3000;unsigned stalls=stallWaits;assert(cloudPrint(s)&&completed==4&&stallWaits==stalls);rasterTick=exitTick=0;
+ assert(timing.size()==4);for(unsigned i=0;i<4;++i)assert(timing[i].size()==4&&timing[i][0]==int(i+1)&&timing[i][2]==20&&timing[i][3]==0);
+ assert(timing[0][1]==0&&timing[1][1]==0&&timing[2][1]==3000&&timing[3][1]==0);
+ puts("PASS: production cloud engine, duplex order, pipeline, one reservation/release, no retry on failure, band-boundary stall wait, new sheet only after previous sheet out, per-side gap timing");
 }
 '''
 compiler = shutil.which('clang++') or shutil.which('g++')

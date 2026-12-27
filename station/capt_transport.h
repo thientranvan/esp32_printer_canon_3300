@@ -27,12 +27,12 @@ static std::atomic<unsigned> captFirstOpcode{0},captFirstEndpoint{0};
 // failures, USB loss and engine stages. Consecutive duplicates only bump count.
 // ponytail: 32 entries, duplicate check against the newest entry only; add
 // persistence or per-kind slots if wedge loops still evict the trigger.
-struct CaptEvent {uint32_t at,count;char kind;uint8_t n;int32_t v[7];const char *text;};
+struct CaptEvent {uint32_t at,count;char kind;uint8_t n;int32_t v[8];const char *text;};
 static CaptEvent captEvents[32];
 static unsigned captEventTotal=0;
 static portMUX_TYPE captEventLock=portMUX_INITIALIZER_UNLOCKED;
 static void captEvent(char kind,std::initializer_list<int32_t> values={},const char *text=nullptr) {
-  CaptEvent e={millis(),1,kind,uint8_t(min(values.size(),size_t(7))),{},text};
+  CaptEvent e={millis(),1,kind,uint8_t(min(values.size(),size_t(8))),{},text};
   std::copy(values.begin(),values.begin()+e.n,e.v);
   portENTER_CRITICAL(&captEventLock);
   auto *last=captEventTotal?&captEvents[(captEventTotal-1)%32]:nullptr;
@@ -95,7 +95,9 @@ static int captPaperPresent(unsigned source) {
 static CaptStatus::Frames captFrames;
 static void captRecordFrame(const uint8_t *p,size_t n) {
     unsigned op=CaptStatus::word(p);
-    if(op==0xA0A8&&n>=40){auto f=CaptStatus::decode(p);captEvent('s',{int32_t(f.decoded),int32_t(f.started),int32_t(f.exiting),int32_t(f.completed),p[12],p[13],p[16]});}
+    // STATUS0 (frame bytes 4-5) last: captdriver SPECS bit 2 "buffer full, do not
+    // send data". Logged only; nothing gates on it until traces show it precedes NAK.
+    if(op==0xA0A8&&n>=40){auto f=CaptStatus::decode(p);captEvent('s',{int32_t(f.decoded),int32_t(f.started),int32_t(f.exiting),int32_t(f.completed),p[12],p[13],p[16],int32_t(CaptStatus::word(p+4))});}
     portENTER_CRITICAL(&captTelemetryLock);
     if(op==0xA0A8 && n>=40){
       captRawSize=min(n,sizeof(captRawStatus));memcpy(captRawStatus,p,captRawSize);captRawAt=millis();

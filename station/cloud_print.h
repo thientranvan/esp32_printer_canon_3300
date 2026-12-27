@@ -529,7 +529,7 @@ static bool cloudPrint(const Prepared::Job &job,unsigned base=0) {
     if(!cloudCheckpoint())return false;
     // ponytail: at most two unfinished impressions after the 20/12 bulk stall;
     // widen only after real USB traces establish the printer's buffer credits.
-    ++number;
+    ++number;uint32_t sideAt=millis();
     if(number>2 && !cloudWait(3,number-2,60000))return cloudPrintFailed("pipeline_wait",base+number,side.page+1,0,0,number-2);
     // A new sheet waits until the previous sheet is out (page_out). Every C0A0
     // NAK on 2026122002/2026122601 (Máy 1 24-26/12, Máy 3 24/12) streamed it
@@ -538,6 +538,7 @@ static bool cloudPrint(const Prepared::Job &job,unsigned base=0) {
     if(number>1 && side.flag!=2 && !cloudWait(2,number-1,60000))
       return cloudPrintFailed("sheet_out_wait",base+number,side.page+1,0,0,number-1);
     if(!cloudCheckpoint())return false;
+    uint32_t rasterAt=millis();
     const auto &page=job.pages[side.page];uint8_t params[64];memcpy(params,page.parameters,64);
     params[8]=2;params[9]=(params[9]&~6)|side.flag;params[10]=1;params[40]=1;
     uint8_t source[8]={2,1,0xB0,9,0xB3,13,1,uint8_t(params[9]&8)};
@@ -560,11 +561,15 @@ static bool cloudPrint(const Prepared::Job &job,unsigned base=0) {
       for(size_t p=0;p<band.size;p+=4092)
       if(!cloudCommand(0xC0A0,band.data+p,min(size_t(4092),band.size-p),false))return cloudPrintFailed("raster",base+number,side.page+1,bandNumber,p);}
     if(!cloudCommand(0xC0A4,nullptr,0,false))return cloudPrintFailed("raster_end",base+number,side.page+1);
+    uint32_t endAt=millis();
     if(!cloudWait(0,number,20000,true))return cloudPrintFailed("decode_wait",base+number,side.page+1,0,0,number);
     if(!cloudInfo(id,2,number))return cloudPrintFailed("page_info",base+number,side.page+1);
     if(!cloudCheckpoint())return false;
     uint8_t n[2];cloudPut16(n,number);
     if(!cloudCommand(0xE0A7,n,2)||!cloudInfo(id,6,number))return cloudPrintFailed("page_start",base+number,side.page+1);
+    // Gap source, measured not tuned (2026122603 slow-pick report): admission
+    // waits, E1A9..last C0A0, C0A4..E0A7. 's' events time page_out and pick.
+    captEvent('t',{int32_t(base+number),int32_t(rasterAt-sideAt),int32_t(endAt-rasterAt),int32_t(millis()-endAt)});
     portENTER_CRITICAL(&cloudLock);cloudView.submitted=base+number;portEXIT_CRITICAL(&cloudLock);cloudHeartbeat();
   }
   if(!cloudWait(3,number,60000)||!cloudInfo(id,4,number))return cloudPrintFailed("completion_wait",base+number,0,0,0,number);

@@ -104,3 +104,65 @@ Sửa:
   Tự động hoàn toàn cần phần cứng ngắt nguồn máy in (relay/ổ cắm thông minh), chưa làm.
 - `check_cloud.py` kiểm: không D0A9/C0A0 của tờ mới khi tờ trước chưa ra, trang một mặt
   cũng vậy, lỗi `sheet_out_wait` không gửi thêm raster. Chưa thử trên phần cứng.
+
+## 27/12/2026: in chậm trên 2026122603 — nguồn khoảng chờ, mức bằng chứng
+
+Người dùng báo bản 2026122603 hết in hỏng/kẹt, nhưng khoảng 3 giây sau khi tờ trước ra
+xong mới kéo tờ sau. Driver Canon gốc thì in nối tiếp.
+
+**Nguồn chờ:** `sheet_out_wait` (48519af). Tờ mới chỉ bắt đầu E1A9/D0A9/C0A0 khi thấy
+`exiting ≥ N−1`. Vì vậy lúc tờ trước ra, máy in chưa có trang nào được FIRE và phải chờ
+lần lượt:
+- 0–200 ms để poll A0A8 thấy exiting;
+- toàn bộ raster mặt mới (0,4–0,65 MB/mặt theo các artifact 20/12, 29/11; ước tính
+  0,7–1,3 s qua USB full-speed với 4092 byte/lần chuyển);
+- kiểm decoded cùng E1A1/E0A7 (vài chục ms);
+- cơ máy kéo giấy sau E0A7.
+
+Các con số trên là ước tính, chưa đo; bản 2026122701 thêm sự kiện để đo.
+
+**Đã cân nhắc nhưng không cắt:** chỉ giữ thay đổi chứng minh được là an toàn.
+- Poll exiting nhanh hơn: tăng truy vấn A0A8 trong lúc mặt trước đang in, chưa bản nào
+  chạy nhịp này; chỉ được ≤0,1 s.
+- Chờ USB 1 tick thay vì 2 ms: tăng tốc độ đẩy raster của mặt trước cùng tờ, vốn gửi
+  trong lúc mặt sau đang in; chưa kiểm chứng; chỉ được khoảng 0,1 s.
+- Bỏ lần A0A8 trùng ở band đầu: chỉ 10–20 ms.
+
+Phần lớn khoảng chờ chính là cái giá của cổng chặn. Muốn bớt thì phải gửi tờ sau khi tờ
+trước chưa ra, đúng mẫu đã gắn với lỗi. Không làm khi chưa có bằng chứng mới.
+
+**Lỗi cũ có do gửi tờ sau khi tờ trước chưa ra không:** có, ở mức tương quan lặp lại
+cộng so sánh trước/sau, chưa phải thí nghiệm có kiểm soát.
+- Ủng hộ:
+  - Ca 26/12: mặt 26 started trước, sau đó raster mặt 27 mới gửi. Máy in nhận 56 band
+    rồi NAK band 57; mặt 26 không bao giờ exiting; người dùng thấy một trang vỡ, một
+    trang trắng.
+  - Theo ghi chép cùng ngày, các ca Máy 1 24–25/12 và Máy 3 24/12 có cùng mẫu.
+  - Ca 29/11 lệch/cuộn ảnh dù artifact giải nén sạch, nên lỗi phát sinh sau khi dữ liệu
+    rời server.
+  - captdriver ghi nhận LBP2900 in lệch nếu gửi trang sau theo page_printing.
+  - Sau khi chặn, người dùng hết thấy lỗi.
+- Giới hạn:
+  - Chỉ ca 26/12 còn chuỗi counter trong repo; log 24–25/12 chỉ còn kết luận.
+  - Firmware cũ gửi tờ sau trong hầu hết lần in mặt trước. Vì vậy một lần đứng máy độc
+    lập với việc gửi cũng sẽ trông giống mẫu này. Bằng chứng tách được hai khả năng là
+    số tờ hai mặt đã in sạch trên 2026122602/03, cần người dùng cho số liệu. Tỉ lệ lỗi
+    cũ khoảng 1 lần mỗi 5–25 tờ. Nếu lỗi không do chồng lấp mà vẫn giữ tỉ lệ 1/25, thì
+    xác suất 60 tờ liền đều sạch chỉ ≈ 9%.
+  - Bản 03 còn gộp cea651b (cJSON sang PSRAM). Thay đổi này khó gây NAK
+    (`actual_bytes=0` là máy in từ chối, buffer USB cấp sẵn lúc boot), nhưng chưa loại
+    trừ cho "kẹt" nói chung.
+  - Ca 20/12 là mẫu khác: mặt trước cùng tờ, ba mặt chưa xong. Đã chặn riêng bằng
+    completed ≥ N−2.
+  - Chưa có STATUS0 ở thời điểm NAK, nên chưa biết máy in có báo đầy bộ đệm trước không.
+
+**Bản thử 2026122701 (chỉ đo, không đổi nhịp):**
+- Sự kiện `s` thêm STATUS0 (word byte 4–5 của A0A8). captdriver SPECS mô tả bit 2 là
+  "buffer full, do not send data"; firmware chưa dùng bit này để quyết định. Frame
+  03/12 lúc đứng 4/3/3/2 có STATUS0 `0x8c14`, tức bit 2 bật.
+- Sự kiện `t` ghi lại sau E0A7 của từng mặt cloud: side, thời gian chờ trước D0A9,
+  E1A9→C0A0 cuối, C0A4→E0A7.
+- Khoảng kéo giấy = mốc `s` có started tăng trừ mốc `t` của cùng mặt.
+- Cổng chặn, pipeline, timeout và nhịp poll giữ nguyên như 2026122603.
+- `check_cloud.py` kiểm `t` gán thời gian chờ page_out cho đúng tờ mới;
+  `check_capt_events.py` chạy `captRecordFrame` thật với frame 03/12.
