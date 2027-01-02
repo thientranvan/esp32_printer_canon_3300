@@ -8,7 +8,7 @@ extern "C" {
 #include <cassert>
 #include <cstdlib>
 int main(int argc,char **argv){unsigned pages=0;std::vector<uint8_t> bytes;
- bool ok=RasterJob::convert([](uint8_t*p,size_t n){return fread(p,1,n,stdin)==n;},[&](const uint8_t*p,size_t n){if(bytes.size()+n>Prepared::Limit)return false;bytes.insert(bytes.end(),p,p+n);return true;},[]{int c=getchar();if(c==EOF)return true;ungetc(c,stdin);return false;},1,argc>1?atoi(argv[1]):1,pages);
+ bool ok=RasterJob::convert([](uint8_t*p,size_t n){return fread(p,1,n,stdin)==n;},[&](const uint8_t*p,size_t n){if(bytes.size()+n>Prepared::SpoolLimit)return false;bytes.insert(bytes.end(),p,p+n);return true;},[]{int c=getchar();if(c==EOF)return true;ungetc(c,stdin);return false;},1,argc>1?atoi(argv[1]):1,pages);
  if(!ok)return 2;bytes[8]=pages;bytes[9]=pages>>8;Prepared::Job j;assert(Prepared::parse(bytes.data(),bytes.size(),j));
  for(auto page:j.pages){unsigned y=120;for(auto band:page.bands){
   const void *p=band.data;size_t remaining=band.size;uint8_t decoded[592*70];size_t length=sizeof(decoded);

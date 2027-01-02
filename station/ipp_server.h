@@ -133,11 +133,11 @@ static void handle(WiFiClient &client){
   // Android polls Get-Jobs while uploading; publish the incoming job before reading raster.
   receiveCancelled=false;
   portENTER_CRITICAL(&lock);jobId=nextId++;ippState=4;jobPages=jobCompleted=0;receiving=true;strlcpy(title,request.title.c_str(),sizeof(title));strlcpy(jobUser,request.user.c_str(),sizeof(jobUser));portEXIT_CRITICAL(&lock);
-  spool=static_cast<uint8_t*>(ps_malloc(Prepared::Limit));spoolSize=0;unsigned pages=0;
+  spool=static_cast<uint8_t*>(ps_malloc(Prepared::SpoolLimit));spoolSize=0;unsigned pages=0;
   recordRequest(d,request,body.consumed,"receiving-raster");
   const char *outputError=nullptr;RasterJob::Format detected;bool firstRasterRead=true;
   auto rasterRead=[&](uint8_t*p,size_t n){if(receiveCancelled.load())return false;if(!read(p,n))return false;if(firstRasterRead){firstRasterRead=false;return n==4&&!memcmp(p,request.format=="image/urf"?"UNIR":"RaS2",4);}return true;};
-  bool valid=spool&&RasterJob::convert(rasterRead,[&](const uint8_t*p,size_t n){if(n>Prepared::Limit-spoolSize){outputError="spool-full";return false;}memcpy(spool+spoolSize,p,n);spoolSize+=n;d.received=body.consumed;publishDiagnostic(d);vTaskDelay(pdMS_TO_TICKS(1));return true;},[&]{return body.end();},request.copies,request.duplex,pages,ps_malloc,&detected);
+  bool valid=spool&&RasterJob::convert(rasterRead,[&](const uint8_t*p,size_t n){if(n>Prepared::SpoolLimit-spoolSize){outputError="spool-full";return false;}memcpy(spool+spoolSize,p,n);spoolSize+=n;d.received=body.consumed;publishDiagnostic(d);vTaskDelay(pdMS_TO_TICKS(1));return true;},[&]{return body.end();},request.copies,request.duplex,pages,ps_malloc,&detected);
   d.line=detected.line;d.width=detected.width;d.height=detected.height;d.dpi=detected.dpi;d.bits=detected.bits;d.space=detected.space;publishDiagnostic(d);
   if(valid){RasterJob::le16(spool+8,pages);Prepared::Job verify;valid=Prepared::parse(spool,spoolSize,verify);}
   portENTER_CRITICAL(&lock);if(receiveCancelled.load())valid=false;receiving=false;if(valid){ippState=3;jobPages=pages*request.copies;pending=true;}portEXIT_CRITICAL(&lock);

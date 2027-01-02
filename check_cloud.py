@@ -13,6 +13,10 @@ assert 'quanly.lophochinhminh.com' not in Path('station/station.ino').read_text(
 # Wedged printer (bulk NAK, reset STALL) only clears by power-cycle: tell the operator after 2 min.
 assert 'wedged=uint32_t(millis()-recoveryAt)>=120000' in source and 'wedged?"printer_power_cycle":"capt_transport"' in source
 assert "printer_power_cycle:'" in Path('station/station.ino').read_text()
+# Cloud claims up to Prepared::Limit (7 MiB); IPP spool stays 4 MiB; heartbeat reports PSRAM headroom.
+assert '\\"max_bytes\\":7340032' in source and 'bytes<=Prepared::Limit' in source
+assert Path('station/ipp_server.h').read_text().count('Prepared::SpoolLimit') == 2 and 'Prepared::Limit' not in Path('station/ipp_server.h').read_text()
+assert '\\"psram_free\\":"+heap_caps_get_free_size(MALLOC_CAP_SPIRAM)+",\\"psram_largest\\":"+heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)' in Path('station/firmware_update.h').read_text()
 # Compile the production engine unchanged, replacing USB/network calls with a fake printer.
 engine = source[source.index('static bool cloudPrint('):source.index('static void cloudTask(')]
 harness = r'''

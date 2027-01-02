@@ -8,7 +8,7 @@
 #include <time.h>
 #include "prepared_job.h"
 
-// ponytail: one prepared job in PSRAM, <=4 MiB; VPS retains durable queue/files.
+// ponytail: one prepared job in PSRAM, <=7 MiB; VPS retains durable queue/files.
 // No PDF renderer on ESP. Restart only after USB disconnect, from confirmed sheets.
 static const char *cloudOrigin="https://quanly.lophocbinhminh.com";
 static std::atomic<bool> cloudWorking{false}, cloudResolve{false}, cloudNeedsInspection{false};
@@ -137,7 +137,7 @@ static int cloudPost(const String &path,const String &body,String &response,cons
 static esp_http_client_handle_t cloudClaimClient=nullptr;
 static int cloudClaim(String &response,String &diagnostic){
   if(!cloudClaimClient)cloudClaimClient=cloudClient("/jobs/claim");
-  int code=cloudPost("/jobs/claim","{\"schema\":1,\"max_bytes\":4194304,\"format\":\"espjob-v1\"}",response,"",cloudClaimClient,&diagnostic);
+  int code=cloudPost("/jobs/claim","{\"schema\":1,\"max_bytes\":7340032,\"format\":\"espjob-v1\"}",response,"",cloudClaimClient,&diagnostic);
   if(code!=204&&cloudClaimClient){esp_http_client_cleanup(cloudClaimClient);cloudClaimClient=nullptr;}
   return code;
 }
@@ -207,7 +207,7 @@ static esp_err_t cloudDownloadEvent(esp_http_client_event_t *event){
 static bool cloudDownload(const String &id,const String &lease,uint8_t *data,size_t size,const String &expected){
  uint32_t began=millis();DownloadView view;view.expected=size;
  // GET retries are safe only here, before USB submission. Never replay a print transfer.
- for(unsigned attempt=1;attempt<=3&&uint32_t(millis()-began)<120000;++attempt){
+ for(unsigned attempt=1;attempt<=3&&uint32_t(millis()-began)<240000;++attempt){
   view.attempt=attempt;view.received=0;view.http=0;view.error=0;strcpy(view.phase,"open");downloadProgress(view);
   auto h=cloudClient("/jobs/"+id+"/data",lease,true);
   if(!h){view.error=ESP_ERR_NO_MEM;strcpy(view.phase,"http_allocation");downloadProgress(view);return false;}
@@ -217,8 +217,8 @@ static bool cloudDownload(const String &id,const String &lease,uint8_t *data,siz
   if(result==ESP_OK)result=esp_http_client_set_user_data(h,&buffer);
   if(result==ESP_OK){
    do{
-    unsigned elapsed=millis()-began;if(elapsed>=120000){result=ESP_ERR_TIMEOUT;break;}
-    esp_http_client_set_timeout_ms(h,min(15000U,120000-elapsed));result=esp_http_client_perform(h);
+    unsigned elapsed=millis()-began;if(elapsed>=240000){result=ESP_ERR_TIMEOUT;break;}
+    esp_http_client_set_timeout_ms(h,min(15000U,240000-elapsed));result=esp_http_client_perform(h);
     if(result==ESP_ERR_HTTP_EAGAIN)vTaskDelay(pdMS_TO_TICKS(10));
    }while(result==ESP_ERR_HTTP_EAGAIN&&!buffer.overflow);
   }

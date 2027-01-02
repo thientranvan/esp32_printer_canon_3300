@@ -4,10 +4,10 @@
 #include <string.h>
 #include <vector>
 
-// ponytail: normalized LBP3300/A4 CAPT, <=4 MiB and 100 logical pages.
-// Add a durable streaming spool before increasing beyond available PSRAM.
+// ponytail: normalized LBP3300/A4 CAPT, cloud <=7 MiB, IPP spool <=4 MiB, 100 logical pages.
+// Add a durable streaming spool before increasing beyond available PSRAM (8 MiB).
 namespace Prepared {
-constexpr size_t Limit = 4 * 1024 * 1024;
+constexpr size_t Limit = 7 * 1024 * 1024, SpoolLimit = 4 * 1024 * 1024;
 inline uint16_t u16(const uint8_t *p) { return p[0] | (uint16_t(p[1])<<8); }
 inline uint32_t u32(const uint8_t *p) { return u16(p) | (uint32_t(u16(p+2))<<16); }
 struct Band { const uint8_t *data; size_t size; };

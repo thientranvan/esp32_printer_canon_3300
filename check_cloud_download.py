@@ -60,7 +60,7 @@ int main(){
  Scenario framing;framing.complete=false;begin({framing,framing,framing});assert(!run()&&requests==3&&!hashes);
  Scenario chunked;chunked.chunked=true;begin({chunked});assert(run());
  Scenario waiting;waiting.again=2;begin({waiting});assert(run()&&requests==1);
- Scenario stalled;stalled.again=1000;begin({stalled});assert(!run()&&requests==1&&!hashes&&view.error==ESP_ERR_TIMEOUT);
+ Scenario stalled;stalled.again=1000;begin({stalled});assert(!run()&&requests==1&&!hashes&&view.error==ESP_ERR_TIMEOUT&&tick>=240000&&tick<250000);
  Scenario denied;denied.code=403;denied.bytes=25;begin({denied});assert(!run()&&requests==1&&!hashes&&!strcmp(view.phase,"http_error"));
  Scenario unavailable;unavailable.code=503;unavailable.bytes=25;begin({unavailable,Scenario{}});assert(run()&&requests==2);
  Scenario extra;extra.bytes=1101277;begin({extra});assert(!run()&&requests==1&&!hashes&&!strcmp(view.phase,"body_overflow"));
@@ -68,7 +68,7 @@ int main(){
  Scenario corrupt;corrupt.corrupt=true;begin({corrupt});assert(!run()&&requests==1&&hashes==1&&!strcmp(view.phase,"checksum_mismatch"));
  begin({Scenario{}});hashFail=true;assert(!run()&&!strcmp(view.phase,"hash_error"));
  begin({});allocationFail=true;assert(!run()&&requests==0&&view.error==ESP_ERR_NO_MEM);
- puts("PASS: production GET streams 1101276 bytes; truncated 331488-byte retry, chunked/EAGAIN, 403/503, bounds/hash/framing and cleanup; no USB operations");
+ puts("PASS: production GET streams 1101276 bytes; truncated 331488-byte retry, chunked/EAGAIN, 403/503, bounds/hash/framing and cleanup; 240 s total budget; no USB operations");
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:

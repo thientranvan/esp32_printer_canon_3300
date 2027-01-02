@@ -25,5 +25,12 @@ int main(int argc,char **argv) {
   for(size_t n=0;n<b.size();++n)assert(!Prepared::parse(b.data(),n,j));
   b.push_back(0);assert(!Prepared::parse(b.data(),b.size(),j));b.pop_back();
   b[12]=4;assert(!Prepared::parse(b.data(),b.size(),j));b[12]=1;b[16+6]=0;assert(!Prepared::parse(b.data(),b.size(),j));
-  puts("PASS: prepared job validation, truncation, geometry, duplex/copies ordering");
+  static_assert(Prepared::Limit==7340032 && Prepared::SpoolLimit==4194304,"cloud 7 MiB, IPP spool 4 MiB");
+  // One page, one band filling the artifact to `total` bytes: cloud accepts up to 7 MiB, not past it.
+  auto single=[](size_t total)->std::vector<uint8_t>{std::vector<uint8_t> s(total);memcpy(s.data(),"ESPJOB1\n",8);s[8]=1;s[10]=1;s[12]=1;
+    put16(s,16,0xD0A0);put16(s,18,44);put16(s,22,0x2A94);put16(s,50,2480);put16(s,52,3507);put16(s,60,0xD0A4);put16(s,62,12);
+    put16(s,72,0xD0A1);put16(s,74,4);put16(s,76,0xD0A2);put16(s,78,4);s[80]=1;put16(s,84,(total-88)&0xffff);put16(s,86,(total-88)>>16);return s;};
+  for(size_t total:{size_t(4194305),size_t(6600000),Prepared::Limit}){auto s=single(total);assert(Prepared::parse(s.data(),s.size(),j)&&j.pages[0].bands[0].size==total-88);}
+  {auto s=single(Prepared::Limit+1);assert(!Prepared::parse(s.data(),s.size(),j));}
+  puts("PASS: prepared job validation, truncation, geometry, duplex/copies ordering, 7 MiB cloud bound");
 }
