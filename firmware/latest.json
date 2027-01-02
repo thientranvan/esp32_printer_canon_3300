@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "version": 2026122704,
+  "version": 2026122706,
   "board": "esp32-s3-n16r8",
-  "bytes": 1438640,
-  "sha256": "5c929d65ea372fca5ab0b84c69a70e06e05b9da3e3f8eb5eaf799abc2c656aec",
+  "bytes": 1438752,
+  "sha256": "03c674c13f9b538d916ea7fae77f8555158009b2449b8d02d8ff0a0537793e81",
   "release_stage": "airprint-preview",
   "hardware_validated": false
 }
